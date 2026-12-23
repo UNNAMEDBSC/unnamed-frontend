@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-*/
+build/
+.wrangler/
+*.zip
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

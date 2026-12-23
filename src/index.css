@@ -1,0 +1,55 @@
+@import './styles/themes.css';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---- readability pass (2026-12-18): body copy at comfortable size ----
+   Explanatory paragraphs were marked up at 11-12px; lift real prose to
+   15px/1.65 while true labels (uppercase, chips, nav) stay at the 12px
+   floor set in the markup. Attribute selectors match the arbitrary-value
+   utilities without touching component structure. */
+p.text-xs:not(.uppercase),
+p[class*='text-[12px]']:not(.uppercase) {
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+div[class*='text-[12px]'].leading-relaxed:not(.uppercase) {
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+/* Prose is sans even where markup said mono; mono stays for labels,
+   addresses and numbers. */
+p.font-mono:not(.uppercase),
+div.font-mono.leading-relaxed:not(.uppercase) {
+  font-family: var(--font-body);
+}
+
+/* Numbers align everywhere, not only where .tnum was remembered. */
+body {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mobile touch targets: nothing tappable shorter than 44px. */
+@media (max-width: 767px) {
+  button,
+  a[href],
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    min-height: 44px !important;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* The whole label row is the tap target for checkboxes. */
+  label:has(> input[type='checkbox']),
+  label:has(> input[type='radio']) {
+    min-height: 44px;
+  }
+}

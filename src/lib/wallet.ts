@@ -1,23 +1,33 @@
 import type { Eip1193Provider, WalletProviderInfo } from '@/types/protocol';
-import { activeNetwork } from '@/adapters/config';
+import {
+  activeNetwork,
+  getSelectedChainId,
+  networkForChain,
+  type NetworkConfig,
+} from '@/adapters/config';
 
 /**
  * Wallet chain params come from the central network config
- * (adapters/config.ts NETWORKS) — testnet and mainnet never mix.
- * Current build: BSC testnet; mainnet is not live.
+ * (adapters/config.ts) for the SELECTED pool chain — BSC (56) or
+ * X Layer (196). Chains never mix: every switch names its target.
  */
-const NETWORK = activeNetwork();
-export const ACTIVE_CHAIN_ID = NETWORK.chainId;
-/** Back-compat alias; value follows the active network config. */
-export const BSC_TESTNET_CHAIN_ID = NETWORK.chainId;
+export const ACTIVE_CHAIN_ID = getSelectedChainId();
+/** Back-compat alias (legacy name; value = default pool chain). */
+export const BSC_TESTNET_CHAIN_ID = ACTIVE_CHAIN_ID;
 
-const NETWORK_PARAMS = {
-  chainId: '0x' + NETWORK.chainId.toString(16),
-  chainName: NETWORK.chainName,
-  nativeCurrency: { name: NETWORK.nativeSymbol, symbol: NETWORK.nativeSymbol, decimals: 18 },
-  rpcUrls: [NETWORK.rpcUrl],
-  blockExplorerUrls: [NETWORK.explorerUrl],
-};
+function networkParams(network: NetworkConfig) {
+  return {
+    chainId: '0x' + network.chainId.toString(16),
+    chainName: network.chainName,
+    nativeCurrency: {
+      name: network.nativeSymbol,
+      symbol: network.nativeSymbol,
+      decimals: 18,
+    },
+    rpcUrls: [network.rpcUrl],
+    blockExplorerUrls: [network.explorerUrl],
+  };
+}
 
 interface Eip6963AnnounceEvent extends Event {
   detail: {
@@ -89,18 +99,23 @@ export async function connectInjectedWallet(
   return { address: accounts[0], chainId: parseInt(chainHex, 16) };
 }
 
-export async function switchToActiveNetwork(provider: Eip1193Provider): Promise<number> {
+/** Switch (adding if needed) the wallet to a pool chain: 56 or 196. */
+export async function switchToChain(
+  provider: Eip1193Provider,
+  chainId: number
+): Promise<number> {
+  const params = networkParams(networkForChain(chainId));
   try {
     await provider.request({
       method: 'wallet_switchEthereumChain',
-      params: [{ chainId: NETWORK_PARAMS.chainId }],
+      params: [{ chainId: params.chainId }],
     });
   } catch (err: unknown) {
     const code = (err as { code?: number })?.code;
     if (code === 4902) {
       await provider.request({
         method: 'wallet_addEthereumChain',
-        params: [NETWORK_PARAMS],
+        params: [params],
       });
     } else {
       throw err;
@@ -108,6 +123,10 @@ export async function switchToActiveNetwork(provider: Eip1193Provider): Promise<
   }
   const chainHex = (await provider.request({ method: 'eth_chainId' })) as string;
   return parseInt(chainHex, 16);
+}
+
+export async function switchToActiveNetwork(provider: Eip1193Provider): Promise<number> {
+  return switchToChain(provider, activeNetwork().chainId);
 }
 
 /** Back-compat alias. */

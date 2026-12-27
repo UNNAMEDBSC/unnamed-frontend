@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 
 export default defineConfig({
-  base: './',
+  base: '/', // absolute: relative assets white-screen on trailing-slash/subpath URLs
   plugins: [react()],
   resolve: {
     alias: {

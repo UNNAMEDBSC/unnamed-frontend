@@ -30,7 +30,7 @@ export interface TaxAllocation {
   liquidity: number;
 }
 
-export type RouteView = 'product' | 'trade' | 'dual' | 'launch' | 'quantum' | 'deposit' | 'tg' | 'docs';
+export type RouteView = 'product' | 'trade' | 'launch' | 'quantum' | 'deposit' | 'tg' | 'docs';
 
 /** Network is chosen in adapters/config.ts (NETWORKS). Current: testnet; mainnet not live. */
 export type RuntimeMode = 'testnet' | 'mainnet';

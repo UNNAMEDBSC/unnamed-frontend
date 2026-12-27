@@ -106,3 +106,7 @@ API 密钥如有使用，只存在服务端，不进浏览器。
 ## 许可
 
 MIT — 见 [LICENSE](LICENSE)。
+
+## Update 2026-12-28
+
+Synced with unnamed.meme mainnet: X Layer pool switching, PQ-signed launch toggle + verify tab, AI agent doc (`public/ai.md`, authorized agent-wallet mode), deep-link prefill fix, Docs section 16 dual-mode sync.

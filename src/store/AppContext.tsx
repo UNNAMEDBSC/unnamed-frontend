@@ -24,10 +24,16 @@ import type {
   WalletProviderInfo,
 } from '@/types/protocol';
 import {
+  POOL_CHAINS,
   TOTAL_SUPPLY,
   getRuntimeConfig,
+  getSelectedChainId,
+  networkForChain,
   platformDescriptor,
+  setSelectedChainId,
+  type PoolChainId,
   type PoolDescriptor,
+  type ProtocolRuntimeConfig,
 } from '@/adapters/config';
 import {
   getProvider,
@@ -74,7 +80,8 @@ import {
   type CreateCoinParams,
   type ProgressFn,
 } from '@/adapters/prover';
-import { connectInjectedWallet, switchToBscTestnet, BSC_TESTNET_CHAIN_ID } from '@/lib/wallet';
+import { connectInjectedWallet, switchToChain } from '@/lib/wallet';
+import { shieldNoteChainId } from '@/adapters/notes';
 import { downloadJson } from '@/lib/crypto';
 
 export interface OrderParams {
@@ -86,6 +93,13 @@ export interface OrderParams {
 }
 
 interface AppContextValue {
+  /** Selected privacy-pool chain: 56 BSC / 196 X Layer (97 testnet build). */
+  chainId: PoolChainId;
+  poolChains: readonly PoolChainId[];
+  setChainId: (chainId: PoolChainId) => Promise<void>;
+  /** Runtime config for the selected chain (relayer list applied). */
+  cfg: ProtocolRuntimeConfig;
+  nativeSymbol: string;
   theme: ThemeId;
   setTheme: (theme: ThemeId) => void;
   locale: Locale;
@@ -184,7 +198,6 @@ const AppContext = createContext<AppContextValue | null>(null);
 const THEME_STORAGE_KEY = 'unnamed_theme_v1';
 const LOCALE_STORAGE_KEY = 'unnamed_locale_v1';
 export const ONBOARDING_STORAGE_KEY = 'unnamed.onboarding.v1';
-const cfg = getRuntimeConfig();
 const NODES_STORAGE_KEY = 'unnamed.nodes.v1';
 const POOL_STORAGE_KEY = 'unnamed.selectedPool.v1';
 
@@ -217,6 +230,9 @@ function seedNodes(kind: 'indexer' | 'relayer', seedUrls: string[], stored: stri
     // Drop the retired same-origin /relay-api proxy saved by older
     // versions: it 403s and masked the main relayer's real error.
     if (kind === 'relayer' && /\/relay-api\/?$/.test(u)) continue;
+    // Drop the old built-in localhost indexer seed saved by older
+    // versions: production must not probe the visitor's 127.0.0.1.
+    if (kind === 'indexer' && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(u)) continue;
     if (u && !urls.includes(u)) urls.push(u);
   }
   return urls.map((url, i) => ({
@@ -224,7 +240,7 @@ function seedNodes(kind: 'indexer' | 'relayer', seedUrls: string[], stored: stri
     label:
       i < seedUrls.length
         ? kind === 'indexer'
-          ? 'Local indexer (phase1/services)'
+          ? 'Configured indexer'
           : `Relayer ${i + 1} (configured)`
         : `Custom (${url.replace(/^https?:\/\//, '').slice(0, 28)})`,
     url,
@@ -233,18 +249,21 @@ function seedNodes(kind: 'indexer' | 'relayer', seedUrls: string[], stored: stri
     operator: i < seedUrls.length ? ('local' as const) : ('custom' as const),
   }));
 }
-function initialSelectedPool(): PoolDescriptor {
-  // There is exactly one pool: the ShieldRouter (adapters/config.ts
-  // NETWORKS). Any stored/hash pool selection from older versions is
-  // ignored on purpose: deposits must never land in a retired pool.
-  return platformDescriptor(cfg);
+function initialSelectedPool(chainId: number): PoolDescriptor {
+  // One pool per chain: that chain's ShieldRouter (adapters/config.ts).
+  // Any stored/hash pool selection from older versions is ignored on
+  // purpose: deposits must never land in a retired pool.
+  return platformDescriptor(getRuntimeConfig(chainId));
 }
 
 function parseHashRoute(): RouteView {
-  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  // Strip the query first: deep links look like
+  // '#/trade?action=buy&token=0x…&amount=0.01&chain=bsc' and the
+  // params are consumed by TradePanel, not by the router.
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
   const parts = raw.split('/').filter(Boolean);
   if (parts[0] === 'trade') return 'trade';
-  if (parts[0] === 'dual' || parts[0] === 'dual-pool') return 'dual';
+  // '#/dual' retired 2026-12-25: falls through to product home.
   if (parts[0] === 'launch') return 'launch';
   if (parts[0] === 'quantum') return 'quantum';
   if (parts[0] === 'deposit' || parts[0] === 'bridge' || parts[0] === 'shield') return 'deposit';
@@ -269,8 +288,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saved === 'en' || saved === 'zh' ? saved : 'en';
   });
   const [route, setRoute] = useState<RouteView>(() => parseHashRoute());
+  const [chainId, setChainIdState] = useState<PoolChainId>(() => getSelectedChainId());
+  const chainIdRef = useRef(chainId);
+  chainIdRef.current = chainId;
 
-  const [selectedPool, setSelectedPool] = useState<PoolDescriptor>(() => initialSelectedPool());
+  const [selectedPool, setSelectedPool] = useState<PoolDescriptor>(() =>
+    initialSelectedPool(getSelectedChainId())
+  );
   const selectedPoolRef = useRef(selectedPool);
   selectedPoolRef.current = selectedPool;
   const [factoryCoins, setFactoryCoins] = useState<FactoryCoin[]>([]);
@@ -325,12 +349,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const [storedNodes] = useState<StoredNodes>(() => loadStoredNodes());
-  const [indexerNodes, setIndexerNodes] = useState<NetworkNodeConfig[]>(() =>
-    seedNodes('indexer', [cfg.indexerUrl], storedNodes.indexerUrls)
-  );
-  const [relayerNodes, setRelayerNodes] = useState<NetworkNodeConfig[]>(() =>
-    seedNodes('relayer', cfg.relayerUrls, storedNodes.relayerUrls)
-  );
+  const [indexerNodes, setIndexerNodes] = useState<NetworkNodeConfig[]>(() => {
+    const bscCfg = getRuntimeConfig(POOL_CHAINS.includes(56) ? 56 : POOL_CHAINS[0]);
+    return seedNodes('indexer', bscCfg.indexerUrl ? [bscCfg.indexerUrl] : [], storedNodes.indexerUrls);
+  });
+  const [relayerNodes, setRelayerNodes] = useState<NetworkNodeConfig[]>(() => {
+    const bscCfg = getRuntimeConfig(POOL_CHAINS.includes(56) ? 56 : POOL_CHAINS[0]);
+    return seedNodes('relayer', bscCfg.relayerUrls, storedNodes.relayerUrls);
+  });
   const [selectedIndexerId, setSelectedIndexerId] = useState<string>(
     () =>
       indexerNodes.find((n) => n.url === storedNodes.selectedIndexerUrl)?.id ||
@@ -360,23 +386,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [indexerNodes, relayerNodes, selectedIndexerId, selectedRelayerId]);
   const activeIndexerUrl = useMemo(
-    () => indexerNodes.find((n) => n.id === selectedIndexerId)?.url || cfg.indexerUrl,
+    () => indexerNodes.find((n) => n.id === selectedIndexerId)?.url || '',
     [indexerNodes, selectedIndexerId]
   );
   const activeRelayerUrl = useMemo(
-    () => relayerNodes.find((n) => n.id === selectedRelayerId)?.url || cfg.relayerUrl,
+    () => relayerNodes.find((n) => n.id === selectedRelayerId)?.url || '',
     [relayerNodes, selectedRelayerId]
   );
   const indexerUrlRef = useRef(activeIndexerUrl);
   indexerUrlRef.current = activeIndexerUrl;
-  /** Preferred relayer first, remaining nodes in list order as failover. */
+  /** Preferred relayer first, remaining nodes in list order as failover.
+   *  The node list is BSC infrastructure: on X Layer it is NOT used
+   *  (router address is identical across chains — sending an X Layer
+   *  trade to the BSC relayer would submit it on the wrong chain).
+   *  X Layer relayers come from VITE_XLAYER_RELAYER_URLS only. */
   const relayerUrls = useMemo(() => {
+    if (chainId === 196) return getRuntimeConfig(196).relayerUrls;
     const preferred = relayerNodes.find((n) => n.id === selectedRelayerId);
     const rest = relayerNodes.filter((n) => n.id !== selectedRelayerId);
     return [...(preferred ? [preferred] : []), ...rest].map((n) => n.url);
-  }, [relayerNodes, selectedRelayerId]);
+  }, [relayerNodes, selectedRelayerId, chainId]);
   const relayerUrlsRef = useRef(relayerUrls);
   relayerUrlsRef.current = relayerUrls;
+  /** Runtime config for the selected chain, relayer list applied. */
+  const cfg = useMemo<ProtocolRuntimeConfig>(
+    () => ({ ...getRuntimeConfig(chainId), relayerUrls }),
+    [chainId, relayerUrls]
+  );
+  const cfgRef = useRef(cfg);
+  cfgRef.current = cfg;
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const pushToast = useCallback((kind: ToastItem['kind'], title: string, detail?: string) => {
@@ -408,8 +446,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const selectPool = useCallback((_descriptor: PoolDescriptor) => {
-    // One pool only (ShieldRouter): never switch deposits elsewhere.
-    const descriptor = platformDescriptor(cfg);
+    // One pool per chain (that chain's ShieldRouter): never switch
+    // deposits elsewhere.
+    const descriptor = platformDescriptor(cfgRef.current);
     setSelectedPool(descriptor);
     selectedPoolRef.current = descriptor;
     try {
@@ -429,21 +468,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void _forceFactory;
     if (refreshing.current) return;
     refreshing.current = true;
+    const runCfg = cfgRef.current;
+    const stillCurrent = () => chainIdRef.current === runCfg.chainId;
     setIndexerStatus((prev) => ({ ...prev, isScanning: true }));
     try {
-      const state = await fetchShieldState(cfg);
+      const state = await fetchShieldState(runCfg);
+      if (!stillCurrent()) return;
       setShieldState(state);
       setChainError(null);
       let error: string | null = null;
       try {
         // Fill tree indices for local notes (no-op while vault locked).
-        const leaves = await fetchShieldLeaves(cfg);
-        reconcileShieldIndices(leaves);
+        const leaves = await fetchShieldLeaves(runCfg);
+        reconcileShieldIndices(leaves, runCfg.chainId, runCfg.poolAddress);
         bumpNotes();
       } catch (e) {
         error = (e as Error).message;
       }
-      const head = await getProvider(cfg).getBlockNumber().catch(() => null);
+      if (!stillCurrent()) return;
+      const head = await getProvider(runCfg).getBlockNumber().catch(() => null);
       setIndexerStatus({
         syncedBlock: head,
         headBlock: head,
@@ -455,6 +498,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         error,
       });
     } catch (e) {
+      if (!stillCurrent()) return;
       setChainError((e as Error).message);
       setIndexerStatus((prev) => ({
         ...prev,
@@ -469,10 +513,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   refreshRef.current = refresh;
 
   useEffect(() => {
+    setShieldState(null);
+    setChainError(null);
+    setSelectedPool(initialSelectedPool(chainId));
     void refresh();
     const timer = window.setInterval(() => void refresh(), 15_000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, chainId]);
 
   // Probe node health: every relayer in the list (failover candidates)
   // plus the selected indexer. Measured latency; null when unreachable.
@@ -482,7 +529,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const probe = async () => {
       const urls = relayerNodeUrls ? relayerNodeUrls.split(',') : [];
       const [idx, rels] = await Promise.all([
-        probeNode(indexerUrlRef.current),
+        indexerUrlRef.current
+          ? probeNode(indexerUrlRef.current)
+          : Promise.resolve({ healthy: false, latencyMs: null, body: null }),
         probeRelayers(urls),
       ]);
       if (cancelled) return;
@@ -533,7 +582,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let cancelled = false;
     const load = async () => {
       try {
-        const bal = await getProvider(cfg).getBalance(account.publicAddress);
+        const bal = await getProvider(cfgRef.current).getBalance(account.publicAddress);
         if (!cancelled) setPublicBnbBalance(weiToNum(bal));
       } catch {
         if (!cancelled) setPublicBnbBalance(null);
@@ -545,19 +594,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [account]);
+  }, [account, chainId]);
 
   // ---- wallet ---------------------------------------------------------------
   const connectWallet = useCallback(async (wallet: WalletProviderInfo) => {
     if (!wallet.provider) throw new Error('Wallet provider unavailable');
-    const { address, chainId } = await connectInjectedWallet(wallet.provider);
-    let finalChainId = chainId;
-    if (chainId !== BSC_TESTNET_CHAIN_ID) {
-      finalChainId = await switchToBscTestnet(wallet.provider);
+    const target = chainIdRef.current;
+    const { address, chainId: walletChainId } = await connectInjectedWallet(wallet.provider);
+    let finalChainId = walletChainId;
+    if (walletChainId !== target) {
+      finalChainId = await switchToChain(wallet.provider, target);
     }
-    if (finalChainId !== BSC_TESTNET_CHAIN_ID)
+    if (finalChainId !== target)
       throw new Error(
-        `Wallet is on chain ${finalChainId}; ${cfg.network.chainName} (${cfg.chainId}) is required.`
+        `Wallet is on chain ${finalChainId}; ${networkForChain(target).chainName} (${target}) is required.`
       );
     setWalletProvider(wallet.provider);
     setAccount({
@@ -627,7 +677,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const { shieldedBnbBalance, tokenBalance, positions, noteCount, pendingOpCount } =
     useMemo(() => {
       void notesVersion;
-      const bal = shieldBalances(cfg.poolAddress);
+      const bal = shieldBalances(cfg.poolAddress, cfg.chainId);
       const pos: ShieldedPosition[] = bal.tokens.map((tok) => ({
         poolSymbol: tok.symbol,
         poolAddress: tok.token,
@@ -644,10 +694,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         shieldedBnbBalance: weiToNum(bal.bnbWei),
         tokenBalance: bal.tokens.length,
         positions: pos,
-        noteCount: loadShieldNotes().filter((n) => n.status !== 'spent').length,
-        pendingOpCount: loadShieldPending().length,
+        noteCount: loadShieldNotes().filter(
+          (n) => shieldNoteChainId(n) === cfg.chainId && n.status !== 'spent'
+        ).length,
+        pendingOpCount: loadShieldPending().filter(
+          (o) => (o.chainId ?? 56) === cfg.chainId
+        ).length,
       };
-    }, [notesVersion]);
+    }, [notesVersion, cfg]);
 
   const tickerEvents = useMemo<TickerEvent[]>(() => [], []);
 
@@ -659,14 +713,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const shieldDeposit = useCallback(
     async (amountBnb: string) => {
-      if (!account || !walletProvider) throw new Error('Connect a BSC wallet first');
+      if (!account || !walletProvider)
+        throw new Error(`Connect a ${cfgRef.current.network.chainName} wallet first`);
       const amountWei = parseUnits(amountBnb || '0', 18);
       if (amountWei <= 0n) throw new Error('Enter an amount above zero');
       const res = await shieldRouterDeposit({
         walletProvider,
         account: account.publicAddress,
         amountWei,
-        cfg: { ...cfg, relayerUrls: relayerUrlsRef.current },
+        cfg: cfgRef.current,
       });
       bumpNotes();
       await refresh();
@@ -678,7 +733,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const unshieldWithdraw = useCallback(
     async (amountShieldedBnb: string, recipient: string, selfSubmit: boolean, onProgress?: ProgressFn) => {
-      if (!account) throw new Error('Connect a BSC wallet first');
+      if (!account)
+        throw new Error(`Connect a ${cfgRef.current.network.chainName} wallet first`);
       if (selfSubmit && !walletProvider) throw new Error('Self-submit requires a connected wallet');
       const amount = parseUnits(amountShieldedBnb || '0', 18);
       if (amount <= 0n) throw new Error('Enter an amount above zero');
@@ -690,7 +746,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         token: null,
         amount,
         selfSubmitProvider: selfSubmit ? walletProvider : null,
-        cfg: { ...cfg, relayerUrls: relayerUrlsRef.current },
+        cfg: cfgRef.current,
         onProgress: (label) => onProgress?.(label, null),
       });
       bumpNotes();
@@ -720,7 +776,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const exportEncryptedBackup = useCallback(async (password: string) => {
-    const file = await encryptBackup(password, selectedPoolRef.current.address, cfg.chainId);
+    const file = await encryptBackup(password, selectedPoolRef.current.address, cfgRef.current.chainId);
     downloadJson(
       `unnamed-notes-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`,
       file
@@ -784,15 +840,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [bumpNotes]
   );
   const prefetchProof = useCallback((kind: 'spend' | 'withdraw') => {
+    const circuits = cfgRef.current.circuits;
     prefetchArtifacts(
       kind === 'withdraw'
         ? [
-            { url: cfg.circuits.withdrawMultiWasmUrl, label: 'withdraw wasm' },
-            { url: cfg.circuits.withdrawMultiZkeyUrl, label: 'withdraw zkey' },
+            { url: circuits.withdrawMultiWasmUrl, label: 'withdraw wasm' },
+            { url: circuits.withdrawMultiZkeyUrl, label: 'withdraw zkey' },
           ]
         : [
-            { url: cfg.circuits.spendMultiWasmUrl, label: 'trade wasm' },
-            { url: cfg.circuits.spendMultiZkeyUrl, label: 'trade zkey' },
+            { url: circuits.spendMultiWasmUrl, label: 'trade wasm' },
+            { url: circuits.spendMultiZkeyUrl, label: 'trade zkey' },
           ]
     );
   }, []);
@@ -849,7 +906,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [selectedIndexerId, selectedRelayerId]
   );
 
+  const setChainId = useCallback(
+    async (next: PoolChainId) => {
+      if (next === chainIdRef.current) return;
+      setSelectedChainId(next);
+      setChainIdState(next);
+      chainIdRef.current = next;
+      // Ask the connected wallet to follow; if the user declines, the
+      // UI still shows the selected chain and deposit/trade guards
+      // will ask again with a plain message.
+      if (walletProvider) {
+        try {
+          const finalChainId = await switchToChain(walletProvider, next);
+          setAccount((prev) =>
+            prev ? { ...prev, chainId: finalChainId, isReady: finalChainId === next } : prev
+          );
+        } catch {
+          setAccount((prev) => (prev ? { ...prev, isReady: false } : prev));
+        }
+      }
+    },
+    [walletProvider]
+  );
+
   const value: AppContextValue = {
+    chainId,
+    poolChains: POOL_CHAINS,
+    setChainId,
+    cfg,
+    nativeSymbol: cfg.nativeSymbol,
     theme,
     setTheme: setThemeState,
     locale,

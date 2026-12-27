@@ -3,18 +3,21 @@ import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import { ChannelList, Eyebrow, GhostBtn, PageShell, PrimaryBtn, SectionTitle } from './shared';
 import { TradePanel } from './TradePanel';
-import { DualPoolEntryCard } from './DualPoolView';
 
 /** Private trading explainer: channels, one-trade flow, boundary, fees. */
 export const TradeView: React.FC = () => {
-  const { navigate } = useAppStore();
-  const { t } = useI18n();
+  const { navigate, chainId } = useAppStore();
+  const { t, locale } = useI18n();
+  const isXlayer = chainId === 196;
+  const zh = locale === 'zh';
   const tr = t.trade;
+  const L = (text: string): string =>
+    isXlayer ? text.replace(/BNB/g, 'OKB').replace(/BSC/g, 'X Layer') : text;
   const flow = [
-    { title: tr.flow1Title, body: tr.flow1Body },
-    { title: tr.flow2Title, body: tr.flow2Body },
-    { title: tr.flow3Title, body: tr.flow3Body },
-    { title: tr.flow4Title, body: tr.flow4Body },
+    { title: L(tr.flow1Title), body: L(tr.flow1Body) },
+    { title: L(tr.flow2Title), body: L(tr.flow2Body) },
+    { title: L(tr.flow3Title), body: L(tr.flow3Body) },
+    { title: L(tr.flow4Title), body: L(tr.flow4Body) },
   ];
   return (
     <PageShell>
@@ -24,18 +27,24 @@ export const TradeView: React.FC = () => {
       </h1>
       <p className="mt-4 text-base md:text-lg leading-relaxed text-ink/90 max-w-[760px]">{tr.lead}</p>
 
-      <div className="mt-6">
-        <DualPoolEntryCard />
-      </div>
-
       <TradePanel />
 
       <div className="mt-12">
         <SectionTitle num="01">{tr.channelsTitle}</SectionTitle>
-        <div className="mt-5">
-          <ChannelList />
-        </div>
-        <p className="mt-3 text-sm md:text-base leading-relaxed text-muted">{tr.channelsBody}</p>
+        {isXlayer ? (
+          <p className="mt-3 text-sm md:text-base leading-relaxed text-muted">
+            {zh
+              ? 'X Layer 首期只走 Uniswap V3 的 WOKB 配对池（四档费率自动选最优）。没有 WOKB 池子的币暂时买不了，多跳路由二期再上——不假装全通。隐私发射也还没上 X Layer（BSC 专属）。'
+              : 'On X Layer, routing is Uniswap V3 WOKB pairs only for now (best of the four fee tiers, automatically). Tokens without a WOKB pool cannot be bought yet; multi-hop comes in phase 2. Privacy launch is BSC-only for now.'}
+          </p>
+        ) : (
+          <>
+            <div className="mt-5">
+              <ChannelList />
+            </div>
+            <p className="mt-3 text-sm md:text-base leading-relaxed text-muted">{tr.channelsBody}</p>
+          </>
+        )}
       </div>
 
       <div className="mt-12">
@@ -65,7 +74,11 @@ export const TradeView: React.FC = () => {
       <div className="mt-12">
         <SectionTitle num="04">{tr.feeTitle}</SectionTitle>
         <p className="mt-4 text-sm md:text-base leading-relaxed text-ink/90 max-w-[820px]">
-          {tr.feeBody}
+          {isXlayer
+            ? zh
+              ? '每笔交易 1%（OKB 侧收取）：90% 部署钱包 / 10% 中继 / 0% 销毁。存款提现免费。'
+              : '1% per trade on the OKB side: 90% deploy wallet / 10% relayer / 0% burn. Deposits and withdrawals: free.'
+            : tr.feeBody}
         </p>
         <p className="mt-3 text-[12px] md:text-sm leading-relaxed text-muted">{t.product.feeNote}</p>
       </div>

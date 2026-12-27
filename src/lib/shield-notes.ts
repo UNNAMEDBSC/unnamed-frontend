@@ -30,6 +30,11 @@ export const SHIELD_DEPTH = 20;
 /** Stored form (all bigints as decimal strings; safe for JSON/vault). */
 export interface ShieldNote {
   id: string;
+  /** Chain this note lives on (56 BSC / 196 X Layer). Part of the
+   *  note's identity: the ShieldRouter address is IDENTICAL on BSC
+   *  and X Layer, so routerAddress alone cannot tell pools apart.
+   *  Absent on pre-X-Layer notes = BSC mainnet (56). */
+  chainId?: number;
   /** ShieldRouter contract this note lives in (lowercase). */
   routerAddress: string;
   /** Token address (lowercase) or null for BNB. */
@@ -57,6 +62,7 @@ export interface ShieldNote {
 export interface ShieldPendingOp {
   id: string;
   kind: 'trade' | 'withdraw';
+  chainId?: number;
   routerAddress: string;
   createdAt: number;
   spentNoteId: string;
@@ -83,6 +89,7 @@ export function commitmentOfFields(
 }
 
 export function makeDepositNote(args: {
+  chainId: number;
   routerAddress: string;
   depositor: string;
   amountWei: bigint;
@@ -93,6 +100,7 @@ export function makeDepositNote(args: {
   const origin = originTag(args.depositor);
   return {
     id: newId(),
+    chainId: args.chainId,
     routerAddress: args.routerAddress.toLowerCase(),
     token: null,
     amount: args.amountWei.toString(),
@@ -188,6 +196,7 @@ function freshNote(args: {
   const origin = originCommit(args.oSecret, originBlinding);
   const note: ShieldNote = {
     id: newId(),
+    chainId: args.base.chainId ?? 56,
     routerAddress: args.base.routerAddress,
     token: args.token ? args.token.toLowerCase() : null,
     symbol: args.symbol,

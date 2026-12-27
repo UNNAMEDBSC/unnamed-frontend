@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatUnits, isAddress, parseUnits } from 'ethers';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
-import { getRuntimeConfig } from '@/adapters/config';
+
 import {
   fetchShieldLeaves,
   fetchTokenInfo,
@@ -43,11 +43,19 @@ export const TradePanel: React.FC = () => {
     vaultStatus,
     setVaultGateOpen,
     pushToast,
-    relayerUrls,
+    cfg,
+    chainId,
+    setChainId,
   } = useAppStore();
   const { t } = useI18n();
   const ta = t.tradeApp;
-  const cfg = useMemo(() => ({ ...getRuntimeConfig(), relayerUrls }), [relayerUrls]);
+  const isXlayer = chainId === 196;
+  const sym = cfg.nativeSymbol; // BNB on BSC, OKB on X Layer
+  /** Dictionary copy is written for BSC; on X Layer swap the native
+   *  symbol / chain name so no BNB wording leaks into the OKB pool. */
+  const L = (text: string): string =>
+    isXlayer ? text.replace(/BNB/g, 'OKB').replace(/BSC/g, 'X Layer') : text;
+  const relayerLive = cfg.relayerUrls.length > 0;
   const sc = useMemo(() => {
     try {
       return shieldConfig(cfg);
@@ -71,11 +79,38 @@ export const TradePanel: React.FC = () => {
   const [withdrawTo, setWithdrawTo] = useState<string | null>(null);
   const recipient = (withdrawTo ?? account?.publicAddress ?? '').trim();
   const recipientValid = isAddress(recipient) && !/^0x0{40}$/i.test(recipient);
-  const [selfSubmit, setSelfSubmit] = useState(false);
+  const [selfSubmitChoice, setSelfSubmitChoice] = useState(false);
+  // No X Layer relayer yet: self-submit is forced there (and labelled).
+  const selfSubmit = relayerLive ? selfSubmitChoice : true;
+  const setSelfSubmit = setSelfSubmitChoice;
   const [balTick, setBalTick] = useState(0);
 
+  // Deep-link prefill (ai.md / SDK / terminals):
+  // '#/trade?action=buy&token=0x…&amount=0.01&chain=bsc|xlayer'
+  // Prefill only — never auto-quote-sign or auto-trade; the user
+  // still reviews and confirms every step.
+  useEffect(() => {
+    const q = window.location.hash.split('?')[1];
+    if (!q) return;
+    const p = new URLSearchParams(q);
+    const token = (p.get('token') || '').trim();
+    if (isAddress(token) && !/^0x0{40}$/i.test(token)) setTokenAddr(token);
+    const act = (p.get('action') || p.get('side') || '').toLowerCase();
+    if (act === 'buy' || act === 'sell') setSide(act);
+    const amt = (p.get('amount') || '').trim();
+    if (/^[0-9]+(\.[0-9]+)?$/.test(amt) && Number(amt) > 0) setTradeAmt(amt);
+    const ch = (p.get('chain') || '').toLowerCase();
+    const target = ch === 'xlayer' || ch === '196' ? 196 : ch === 'bsc' || ch === '56' ? 56 : null;
+    if (target && target !== chainId) void setChainId(target as typeof chainId);
+    // Run once on mount; chainId/setChainId intentionally excluded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const balances = useMemo(
-    () => (sc && vaultStatus === 'unlocked' ? shieldBalances(sc.routerAddress) : null),
+    () =>
+      sc && vaultStatus === 'unlocked'
+        ? shieldBalances(sc.routerAddress, sc.chainId)
+        : null,
     // balTick forces recompute after each flow
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sc, vaultStatus, balTick]
@@ -84,7 +119,7 @@ export const TradePanel: React.FC = () => {
   const refreshBalances = useCallback(async () => {
     try {
       const leaves = await fetchShieldLeaves(cfg);
-      reconcileShieldIndices(leaves);
+      reconcileShieldIndices(leaves, cfg.chainId, cfg.poolAddress);
     } catch {
       /* offline: keep local view */
     }
@@ -94,6 +129,14 @@ export const TradePanel: React.FC = () => {
   useEffect(() => {
     if (vaultStatus === 'unlocked') void refreshBalances();
   }, [vaultStatus, refreshBalances]);
+
+  // Token/quote from the other chain must never carry over.
+  useEffect(() => {
+    setTokenAddr('');
+    setTokenInfo(null);
+    setQuote(null);
+    setBalTick((x) => x + 1);
+  }, [chainId]);
 
   if (!sc) return null;
 
@@ -156,7 +199,7 @@ export const TradePanel: React.FC = () => {
         cfg,
         onProgress: setProgress,
       });
-      return `+${fmt(amountWei, 18)} Shielded BNB · ${res.txHash.slice(0, 10)}…`;
+      return `+${fmt(amountWei, 18)} Shielded ${sym} · ${res.txHash.slice(0, 10)}…`;
     });
 
   const amountIn = (info: TokenInfo): bigint => {
@@ -238,8 +281,8 @@ export const TradePanel: React.FC = () => {
       const out =
         side === 'buy'
           ? `+${fmt(res.amountY, info.decimals, 2)} ${info.symbol}`
-          : `+${fmt(res.amountY, 18)} Shielded BNB`;
-      return `${out} · fee ${fmt(res.fee, 18)} BNB · via ${res.via} · ${res.txHash.slice(0, 10)}…`;
+          : `+${fmt(res.amountY, 18)} Shielded ${sym}`;
+      return `${out} · fee ${fmt(res.fee, 18)} ${sym} · via ${res.via} · ${res.txHash.slice(0, 10)}…`;
     });
 
   const onWithdraw = () =>
@@ -256,7 +299,7 @@ export const TradePanel: React.FC = () => {
         cfg,
         onProgress: setProgress,
       });
-      return `+${fmt(amount, 18)} BNB → ${recipient.slice(0, 8)}… · via ${res.via}`;
+      return `+${fmt(amount, 18)} ${sym} → ${recipient.slice(0, 8)}… · via ${res.via}`;
     });
 
   const onUnwrap = (token: string, symbol: string, decimals: number, amount: bigint) =>
@@ -279,16 +322,27 @@ export const TradePanel: React.FC = () => {
     quote && tokenInfo
       ? side === 'buy'
         ? `≈ ${fmt(quote.netOut, tokenInfo.decimals, 2)} ${tokenInfo.symbol}`
-        : `≈ ${fmt(quote.netOut, 18)} Shielded BNB`
+        : `≈ ${fmt(quote.netOut, 18)} Shielded ${sym}`
       : '—';
 
   return (
     <section className="mt-10 border border-line bg-surface p-5 md:p-7">
-      <h2 className="text-lg md:text-2xl font-semibold tracking-[-0.01em]">{ta.panelTitle}</h2>
-      <p className="mt-2 text-sm md:text-base leading-relaxed text-muted max-w-[820px]">{ta.panelLead}</p>
-      <p className="mt-2 text-[12px] font-mono text-muted break-all">
-        {ta.poolLabel}: {sc.routerAddress}
+      <h2 className="text-lg md:text-2xl font-semibold tracking-[-0.01em]">
+        {ta.panelTitle} · {cfg.network.chainName}
+      </h2>
+      <p className="mt-2 text-sm md:text-base leading-relaxed text-muted max-w-[820px]">
+        {isXlayer ? ta.panelLeadXlayer : ta.panelLead}
       </p>
+      <p className="mt-2 text-[12px] font-mono text-muted break-all">
+        {ta.poolLabel} ({cfg.network.chainName} · chain {cfg.chainId}): {sc.routerAddress}
+      </p>
+      <p className="mt-1 text-[12px] text-muted">{ta.chainSwitchHint}</p>
+      {isXlayer && (
+        <div className="mt-3 border border-accent bg-recessed p-3.5 text-sm leading-relaxed">
+          <p>{ta.xlayerColdStart}</p>
+          {!relayerLive && <p className="mt-1.5 text-muted">{ta.xlayerRelayerPending}</p>}
+        </div>
+      )}
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
         {!account ? (
@@ -307,7 +361,7 @@ export const TradePanel: React.FC = () => {
       {balances && (
         <div className="mt-5 border border-line divide-y divide-line/50">
           <div className="p-4 flex flex-wrap justify-between gap-2">
-            <span className="text-sm text-muted">{ta.shieldedBnb}</span>
+            <span className="text-sm text-muted">{L(ta.shieldedBnb)}</span>
             <b className="text-base">{fmt(balances.bnbWei, 18)}</b>
           </div>
           <div className="p-4">
@@ -353,16 +407,16 @@ export const TradePanel: React.FC = () => {
 
       <div className="grid md:grid-cols-2 gap-x-8">
         <div>
-          <h3 className="mt-7 text-base font-semibold">{ta.depositTitle}</h3>
-          <label className={labelCls}>{ta.depositAmt}</label>
+          <h3 className="mt-7 text-base font-semibold">{L(ta.depositTitle)}</h3>
+          <label className={labelCls}>{L(ta.depositAmt)}</label>
           <input className={inputCls} inputMode="decimal" value={depositAmt} onChange={(e) => setDepositAmt(e.target.value)} />
           <div className="mt-3">
-            <PrimaryBtn onClick={onDeposit}>{busy === 'deposit' ? ta.busy : ta.depositBtn}</PrimaryBtn>
+            <PrimaryBtn onClick={onDeposit}>{busy === 'deposit' ? ta.busy : L(ta.depositBtn)}</PrimaryBtn>
           </div>
           <p className="mt-2 text-sm leading-relaxed text-muted">{ta.depositHint}</p>
 
           <h3 className="mt-7 text-base font-semibold">{ta.withdrawTitle}</h3>
-          <label className={labelCls}>{ta.withdrawAmt}</label>
+          <label className={labelCls}>{L(ta.withdrawAmt)}</label>
           <input className={inputCls} inputMode="decimal" value={withdrawAmt} onChange={(e) => setWithdrawAmt(e.target.value)} />
           <label className={labelCls}>{ta.withdrawTo}</label>
           <input
@@ -384,7 +438,7 @@ export const TradePanel: React.FC = () => {
 
         <div>
           <h3 className="mt-7 text-base font-semibold">{ta.tokenTitle}</h3>
-          <label className={labelCls}>{ta.tokenAddr}</label>
+          <label className={labelCls}>{L(ta.tokenAddr)}</label>
           <input
             className={inputCls + ' font-mono text-sm'}
             placeholder={ta.tokenPlaceholder}
@@ -421,7 +475,7 @@ export const TradePanel: React.FC = () => {
               </button>
             ))}
           </div>
-          <label className={labelCls}>{side === 'buy' ? ta.buyAmt : ta.sellAmt}</label>
+          <label className={labelCls}>{side === 'buy' ? L(ta.buyAmt) : ta.sellAmt}</label>
           <input className={inputCls} inputMode="decimal" value={tradeAmt} onChange={(e) => setTradeAmt(e.target.value)} />
           <label className={labelCls}>{ta.slippage}</label>
           <input className={inputCls} inputMode="decimal" value={slippage} onChange={(e) => setSlippage(e.target.value)} />
@@ -434,7 +488,7 @@ export const TradePanel: React.FC = () => {
           {quote && (
             <p className="mt-3 text-sm leading-relaxed">
               {ta.route}: <b>{quote.channelLabel}</b> · {ta.estOut}: <b>{estOut}</b>
-              <span className="block text-muted">{ta.feeLine}</span>
+              <span className="block text-muted">{isXlayer ? ta.feeLineXlayer : ta.feeLine}</span>
             </p>
           )}
         </div>
@@ -445,10 +499,11 @@ export const TradePanel: React.FC = () => {
           type="checkbox"
           className="mt-1 w-5 h-5 shrink-0"
           checked={selfSubmit}
+          disabled={!relayerLive}
           onChange={(e) => setSelfSubmit(e.target.checked)}
         />
         <span>
-          {ta.selfSubmit}
+          {relayerLive ? ta.selfSubmit : ta.xlayerRelayerPending}
           <span className="block text-muted">{ta.selfSubmitWarn}</span>
         </span>
       </label>

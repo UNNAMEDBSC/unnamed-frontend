@@ -5,11 +5,7 @@ import { useI18n } from '@/i18n/useI18n';
 import { fmtNum, shortenHex } from '@/lib/crypto';
 import { BackupPanel } from '@/components/backup/BackupPanel';
 import { CrosschainPanel } from '@/components/deposit/CrosschainPanel';
-import { activeNetwork } from '@/adapters/config';
 import { plainErrorMessage } from '@/lib/plainError';
-
-const NET = activeNetwork();
-const SYM = NET.nativeSymbol;
 
 type BridgeTab = 'shield' | 'unshield' | 'crosschain' | 'backup';
 
@@ -34,8 +30,16 @@ export const DepositView: React.FC = () => {
     prefetchProof,
     navigate,
     walletProvider,
+    cfg,
+    chainId,
   } = useAppStore();
+  const SYM = cfg.nativeSymbol;
+  const isXlayer = chainId === 196;
+  /** Bridge copy is written for BSC/BNB; swap symbols on X Layer. */
+  const L = (text: string): string =>
+    isXlayer ? text.replace(/BNB/g, 'OKB').replace(/BSC/g, 'X Layer') : text;
   const { t, locale } = useI18n();
+  const shieldedUnit = isXlayer ? t.header.shieldedOkbUnit : t.header.shieldedBnbUnit;
 
   const [tab, setTab] = useState<BridgeTab>('shield');
   const [depositAmount, setDepositAmount] = useState<string>('0.10');
@@ -47,7 +51,14 @@ export const DepositView: React.FC = () => {
   const recipientValid = isAddress(recipient) && !/^0x0{40}$/i.test(recipient);
   const [busy, setBusy] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
-  const [selfSubmit, setSelfSubmit] = useState(false);
+  const [selfSubmitChoice, setSelfSubmitChoice] = useState(false);
+  const relayerLive = cfg.relayerUrls.length > 0;
+  const selfSubmit = relayerLive ? selfSubmitChoice : true;
+  const setSelfSubmit = setSelfSubmitChoice;
+  // Cross-chain panel targets the BSC pool; never show it on X Layer.
+  useEffect(() => {
+    if (isXlayer && tab === 'crosschain') setTab('shield');
+  }, [isXlayer, tab]);
 
   // Idle-prefetch withdraw proof files once the user can actually withdraw.
   useEffect(() => {
@@ -81,7 +92,7 @@ export const DepositView: React.FC = () => {
       pushToast(
         'success',
         t.bridge.depositSuccess,
-        `+${fmtNum(res.netShieldedBnb, 4)} ${t.header.shieldedBnbUnit} • ${res.txHash.slice(0, 10)}…`
+        `+${fmtNum(res.netShieldedBnb, 4)} ${shieldedUnit} • ${res.txHash.slice(0, 10)}…`
       );
     } catch (err) {
       pushToast('error', t.toasts.depositFailed, plainErrorMessage(err, locale));
@@ -132,9 +143,15 @@ export const DepositView: React.FC = () => {
     <main className="max-w-[1280px] mx-auto w-full px-3 sm:px-4 md:px-6 py-6 pb-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+2rem)] xl:pb-12">
       <div className="border border-line bg-surface p-5 md:p-6 darkroom-crosshairs">
         <div className="font-mono text-[12px] font-semibold tracking-[0.070em] text-accent uppercase">
-          {t.bridge.title}
+          {t.bridge.title} · {cfg.network.chainName}
         </div>
-        <p className="mt-1.5 text-xs md:text-sm text-muted">{t.bridge.subtitle}</p>
+        <p className="mt-1.5 text-xs md:text-sm text-muted">{L(t.bridge.subtitle)}</p>
+        {isXlayer && (
+          <p className="mt-2 text-xs md:text-sm leading-relaxed text-muted">
+            {t.tradeApp.xlayerColdStart}
+            {!relayerLive ? ' ' + t.tradeApp.xlayerRelayerPending : ''}
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 border-x border-b border-line divide-x divide-line bg-bg font-mono">
@@ -147,7 +164,7 @@ export const DepositView: React.FC = () => {
         <div className="p-4 md:p-5">
           <div className="text-[12px] text-muted uppercase">{t.bridge.shieldedPoolBal}</div>
           <div className="text-lg sm:text-xl md:text-2xl font-bold text-accent tnum mt-1 break-all">
-            {fmtNum(shieldedBnbBalance, 4)} {t.header.shieldedBnbUnit}
+            {fmtNum(shieldedBnbBalance, 4)} {shieldedUnit}
           </div>
         </div>
       </div>
@@ -157,11 +174,16 @@ export const DepositView: React.FC = () => {
         <div className="mt-2.5">
           <span className="text-muted uppercase">{t.bridge.currentPoolLabel}: </span>
           <span className="font-semibold break-all">{selectedPool.address}</span>
+          <span className="text-muted"> ({cfg.network.chainName} · chain {cfg.chainId})</span>
         </div>
-        <p className="mt-2 leading-relaxed text-muted">{t.bridge.flapPoolConfigured}</p>
+        <p className="mt-2 leading-relaxed text-muted">
+          {isXlayer
+            ? 'X Layer ShieldRouter pool (Uniswap V3 channel). Separate from the BSC pool — same contract address, different chain; notes never mix.'
+            : t.bridge.flapPoolConfigured}
+        </p>
         <div className="mt-3 border-t border-line/40 pt-3">
           <span className="font-semibold uppercase">{t.bridge.afterDepositTitle}: </span>
-          <span className="text-muted">{t.bridge.afterDepositBody}</span>{' '}
+          <span className="text-muted">{L(t.bridge.afterDepositBody)}</span>{' '}
           <button
             type="button"
             onClick={() => navigate('tg')}
@@ -175,9 +197,9 @@ export const DepositView: React.FC = () => {
       <div className="flex overflow-x-auto border-x border-b border-line font-mono text-[12px] font-semibold">
         {(
           [
-            ['shield', t.bridge.shieldTab],
-            ['unshield', t.bridge.unshieldTab],
-            ['crosschain', t.bridge.crosschainTab],
+            ['shield', L(t.bridge.shieldTab)],
+            ['unshield', L(t.bridge.unshieldTab)],
+            ...(isXlayer ? [] : [['crosschain', t.bridge.crosschainTab] as [BridgeTab, string]]),
             ['backup', t.bridge.backupTab],
           ] as [BridgeTab, string][]
         ).map(([tid, label]) => (
@@ -253,13 +275,13 @@ export const DepositView: React.FC = () => {
               <div className="text-[12px] text-muted">{t.bridge.depositCapNote}</div>
               <div className="flex items-center justify-between font-semibold">
                 <span>{t.bridge.estReceiveLabel}</span>
-                <span className="tnum text-accent">{depNum.toFixed(4)} {t.header.shieldedBnbUnit}</span>
+                <span className="tnum text-accent">{depNum.toFixed(4)} {shieldedUnit}</span>
               </div>
             </div>
 
             <div className="border border-line/50 border-l-2 border-l-accent bg-recessed p-3.5 text-[12px] leading-relaxed">
               <div className="font-semibold text-ink">{t.bridge.withdrawBoxTitle}</div>
-              <p className="mt-1 text-muted">{t.bridge.withdrawBoxBody}</p>
+              <p className="mt-1 text-muted">{L(t.bridge.withdrawBoxBody)}</p>
             </div>
 
             <button
@@ -329,7 +351,7 @@ export const DepositView: React.FC = () => {
             <div className="border border-line/60 bg-surface p-3.5 text-xs space-y-1.5">
               <div className="flex items-center justify-between text-[12px] text-muted">
                 <span>{t.bridge.withdrawFee}</span>
-                <span className="tnum">0 {t.header.shieldedBnbUnit}</span>
+                <span className="tnum">0 {shieldedUnit}</span>
               </div>
               <div className="text-[12px] text-muted">{t.bridge.depositCapNote}</div>
               <div className="flex items-center justify-between font-semibold">
@@ -342,11 +364,11 @@ export const DepositView: React.FC = () => {
               <input
                 type="checkbox"
                 checked={selfSubmit}
-                disabled={busy}
+                disabled={busy || !relayerLive}
                 onChange={(e) => setSelfSubmit(e.target.checked)}
                 className="accent-[var(--accent)]"
               />
-              {t.bridge.selfSubmitLabel}
+              {relayerLive ? t.bridge.selfSubmitLabel : t.tradeApp.xlayerRelayerPending}
             </label>
 
             <button
@@ -364,7 +386,7 @@ export const DepositView: React.FC = () => {
           </form>
         )}
 
-        {tab === 'crosschain' && (
+        {tab === 'crosschain' && !isXlayer && (
           <CrosschainPanel
             t={t.bridge}
             locale={locale}

@@ -3,10 +3,11 @@
  *
  * Contract: flap-app/contracts/FlapPresale.sol, v1 bounds landed
  * 2026-12-23 (min subscribe 0.01 BNB gross, share-note cap 1.0 BNB,
- * ZK redemption phase 2). Deployed on BSC mainnet 2026-12-23:
- * FlapPrivacyPresale 0x9B4836747C6ce8d094517561675BAbB2690a452f,
- * ShieldRouter channel 11 (kind 4, enabled; codesize 24,447 and
- * MIN_SUBSCRIBE_GROSS_BNB = 0.01 verified on-chain 2026-12-23).
+ * ZK redemption phase 2). Current BSC mainnet deployment
+ * (frontend switched 2026-12-26):
+ * FlapPrivacyPresale 0x9A686715F6FB3ae71b0c642F90B76cCa844E7A8d,
+ * ShieldRouter channel 12 (kind 4, enabled; the previous
+ * channel 11 deployment is disabled).
  * Build-time env can still override for a future redeploy:
  *
  *   VITE_FLAP_PRESALE_ADDRESS=0x…
@@ -56,7 +57,7 @@ import {
   toUtf8Bytes,
 } from 'ethers';
 import type { Eip1193Provider } from '@/types/protocol';
-import { getRuntimeConfig, type ProtocolRuntimeConfig } from '@/adapters/config';
+import { DEFAULT_POOL_CHAIN_ID, getRuntimeConfig, type ProtocolRuntimeConfig } from '@/adapters/config';
 import { getProvider } from '@/adapters/chain';
 import { PAIR_ASSETS, type PairAsset } from '@/adapters/flapPairAssets';
 import {
@@ -79,14 +80,14 @@ import { ipfsToGateway } from '@/adapters/ipfs';
 const env = import.meta.env as Record<string, string | undefined>;
 
 export const FLAP_PRESALE_CONFIG = {
-  /** FlapPrivacyPresale BSC mainnet (deployed 2026-12-23). */
+  /** FlapPrivacyPresale BSC mainnet (current deployment). */
   address:
     (env.VITE_FLAP_PRESALE_ADDRESS || '').trim() ||
-    '0x9B4836747C6ce8d094517561675BAbB2690a452f',
-  /** ShieldRouter channel 11 (registered + enabled 2026-12-23). */
+    '0x9A686715F6FB3ae71b0c642F90B76cCa844E7A8d',
+  /** ShieldRouter channel 12 (kind 4, enabled). */
   channelId: env.VITE_FLAP_PRESALE_CHANNEL_ID
     ? Number(env.VITE_FLAP_PRESALE_CHANNEL_ID)
-    : 11,
+    : 12,
 } as const;
 
 export const flapPresaleConfigured = (): boolean =>
@@ -244,7 +245,7 @@ export const privacyPathFor = (
 
 // ------------------------------------------------------------------ reads
 export async function fetchFlapProjects(
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<FlapProject[]> {
   const c = readContract(cfg);
   const count = Number(await c.projectCount());
@@ -301,7 +302,7 @@ export async function fetchFlapProjects(
 export async function fetchErc20Balance(
   token: string,
   account: string,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<bigint> {
   const c = new Contract(token, ERC20_ABI as unknown as string[], getProvider(cfg));
   return BigInt(await c.balanceOf(account));
@@ -440,7 +441,7 @@ export function quoteFlapSubscribeShield(p: FlapProject, grossWei: bigint): Shie
 export async function quoteFlapExitShield(
   p: FlapProject,
   shares: bigint,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<ShieldQuote> {
   const channelId = requireChannel();
   const c = readContract(cfg);
@@ -466,7 +467,7 @@ export async function flapSubscribeShield(args: {
   cfg?: ProtocolRuntimeConfig;
   onProgress?: (label: string) => void;
 }): Promise<{ txHash: string; shares: bigint }> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const quote = quoteFlapSubscribeShield(args.project, args.grossWei);
   const res = await shieldTrade({
     token: args.project.shareToken,
@@ -491,7 +492,7 @@ export async function flapExitShield(args: {
   cfg?: ProtocolRuntimeConfig;
   onProgress?: (label: string) => void;
 }): Promise<{ txHash: string; bnbOut: bigint }> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const quote = await quoteFlapExitShield(args.project, args.shares, cfg);
   const res = await shieldTrade({
     token: args.project.shareToken,
@@ -522,7 +523,7 @@ export async function flapRedeemTranche(args: {
   cfg?: ProtocolRuntimeConfig;
   onProgress?: (label: string) => void;
 }): Promise<{ txHash: string; flapOut: bigint }> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const channelId = requireChannel();
   const p = args.project;
   if (!p.launched || !p.flapToken) throw new Error('项目尚未发射，不能兑换');
@@ -710,7 +711,7 @@ export async function flapFlushCreatorFees(args: {
   project: FlapProject;
   cfg?: ProtocolRuntimeConfig;
 }): Promise<{ txHash: string; bnbAmount: bigint; noteImported: boolean }> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const c = await writeContract(args.walletProvider);
   const tx = await c.flushCreatorFees(args.project.id, 0n);
   const receipt = await tx.wait();
@@ -743,6 +744,7 @@ export async function flapFlushCreatorFees(args: {
     const origin = originTag(FLAP_PRESALE_CONFIG.address);
     const note: ShieldNote = {
       id: `flap-creator-${args.project.id}-${Date.now().toString(36)}`,
+      chainId: cfg.chainId,
       routerAddress: shieldConfig(cfg).routerAddress.toLowerCase(),
       token: null,
       amount: bnbAmount.toString(),
@@ -770,7 +772,7 @@ export async function flapFlushCreatorFees(args: {
 // ------------------------------------------------------------------ create
 export function predictFlapToken(
   salt: string,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): string {
   const impl = cfg.isTestnet ? TOKEN_IMPL_V3.testnet : TOKEN_IMPL_V3.mainnet;
   const portal = cfg.isTestnet ? PORTAL.testnet : PORTAL.mainnet;
@@ -784,7 +786,7 @@ export function predictFlapToken(
 /** Mine a salt whose predicted flap token ends in 8888 (chunked so
  *  the UI stays responsive; ~65k hashes expected). */
 export async function mineFlapSalt(
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig(),
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID),
   onProgress?: (tries: number) => void
 ): Promise<{ salt: string; predictedToken: string; tries: number }> {
   let salt = keccak256(
@@ -826,7 +828,7 @@ export async function createFlapProject(args: {
   cfg?: ProtocolRuntimeConfig;
   onProgress?: (label: string) => void;
 }): Promise<{ txHash: string; projectId: number; shareToken: string; predictedToken: string }> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   if (!flapPresaleConfigured())
     throw new Error('flap 认购合约尚未部署（地址配置位未填）');
   const p = args.params;
@@ -891,7 +893,7 @@ export async function createFlapProject(args: {
 /** On-chain per-redemption share cap (1.0 BNB-equivalent). */
 export async function fetchMaxRedeemShares(
   projectId: number,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<bigint> {
   return BigInt(await readContract(cfg).maxRedeemShares(projectId));
 }

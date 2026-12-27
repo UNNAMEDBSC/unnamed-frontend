@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatUnits, parseEther, parseUnits } from 'ethers';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
-import { getRuntimeConfig } from '@/adapters/config';
+import { DEFAULT_POOL_CHAIN_ID, getRuntimeConfig } from '@/adapters/config';
 import {
   fetchShieldLeaves,
   reconcileShieldIndices,
@@ -65,7 +65,7 @@ const parseAmt = (s: string, decimals = 18): bigint => {
 
 /**
  * Flap Presale tab (production wiring, 2026-12-23): real
- * FlapPrivacyPresale on BSC mainnet + ShieldRouter channel 11.
+ * FlapPrivacyPresale on BSC mainnet + ShieldRouter channel 12.
  * Project list reads chain only (no sample data). Privacy subscribe
  * is enabled for BNB-pair projects; every non-BNB pair asset is
  * labelled depth-unchecked and its privacy path stays disabled
@@ -88,7 +88,7 @@ export const FlapPresaleView: React.FC = () => {
   } = useAppStore();
   const { locale } = useI18n();
   const zh = locale === 'zh';
-  const cfg = useMemo(() => ({ ...getRuntimeConfig(), relayerUrls }), [relayerUrls]);
+  const cfg = useMemo(() => ({ ...getRuntimeConfig(DEFAULT_POOL_CHAIN_ID), relayerUrls }), [relayerUrls]);
   const sc = useMemo(() => {
     try {
       return shieldConfig(cfg);
@@ -137,7 +137,7 @@ export const FlapPresaleView: React.FC = () => {
 
   const project = projects.find((p) => p.id === selectedId) ?? projects[0] ?? null;
   const balances = useMemo(
-    () => (sc && vaultStatus === 'unlocked' ? shieldBalances(sc.routerAddress) : null),
+    () => (sc && vaultStatus === 'unlocked' ? shieldBalances(sc.routerAddress, sc.chainId) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sc, vaultStatus, balTick]
   );
@@ -169,7 +169,7 @@ export const FlapPresaleView: React.FC = () => {
   const refreshBalances = useCallback(async () => {
     try {
       const leaves = await fetchShieldLeaves(cfg);
-      reconcileShieldIndices(leaves);
+      reconcileShieldIndices(leaves, cfg.chainId, sc?.routerAddress);
     } catch {
       /* keep local view */
     }

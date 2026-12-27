@@ -220,7 +220,18 @@ function mergeLegacyInto(state: NoteState): boolean {
   return true;
 }
 
+/** Pre-X-Layer shield notes have no chainId: they are BSC (56) notes.
+ *  Stamp them once so every later filter can require an exact chain
+ *  match (router address is identical on BSC and X Layer). */
+export const shieldNoteChainId = (n: { chainId?: number }): number => n.chainId ?? 56;
+
 function normalizeState(state: NoteState): NoteState {
+  for (const n of state.shieldNotes) if (n.chainId == null) n.chainId = 56;
+  for (const op of state.shieldPending) {
+    if (op.chainId == null) op.chainId = op.changeNote?.chainId ?? 56;
+    if (op.changeNote && op.changeNote.chainId == null) op.changeNote.chainId = op.chainId;
+    if (op.outTemplate && op.outTemplate.chainId == null) op.outTemplate.chainId = op.chainId;
+  }
   for (const n of state.notes) {
     n.poolAddress = normalizePoolAddress(n.poolAddress);
     if (n.locked == null) n.locked = false;
@@ -399,19 +410,28 @@ export function saveShieldPending(ops: ShieldPendingOp[]): void {
   schedulePersist();
 }
 
-/** originSalt: one per deposit address, generated on first use, must be backed up. */
-export function getOrCreateSalt(address: string): bigint {
+/** originSalt: one per (chain, deposit address), generated on first
+ *  use, must be backed up. Per-chain keys keep the same wallet's BSC
+ *  and X Layer origin secrets unlinkable. Legacy unprefixed keys are
+ *  the BSC (56) salt and keep working for old notes. */
+export function getOrCreateSalt(address: string, chainId = 56): bigint {
   requireUnlocked('creating an origin salt');
   const salts = loadSalts();
-  const key = address.toLowerCase();
+  const key = `${chainId}:${address.toLowerCase()}`;
   if (!salts[key]) {
-    salts[key] = randomField().toString();
+    salts[key] =
+      chainId === 56 && salts[address.toLowerCase()]
+        ? salts[address.toLowerCase()]
+        : randomField().toString();
     saveSalts(salts);
   }
   return BigInt(salts[key]);
 }
-export function getSalt(address: string): bigint | null {
-  const s = loadSalts()[String(address).toLowerCase()];
+export function getSalt(address: string, chainId = 56): bigint | null {
+  const salts = loadSalts();
+  const s =
+    salts[`${chainId}:${String(address).toLowerCase()}`] ??
+    (chainId === 56 ? salts[String(address).toLowerCase()] : undefined);
   return s ? BigInt(s) : null;
 }
 
@@ -770,15 +790,27 @@ export async function decryptAndImportBackup(
   savePendingOps(pending);
   if (Array.isArray(plain.shieldNotes)) {
     const cur = loadShieldNotes();
-    const known = new Set(cur.map((n) => n.commitment));
-    for (const n of plain.shieldNotes)
-      if (n.commitment && n.ownerSecret && !known.has(n.commitment)) cur.push(n);
+    const known = new Set(cur.map((n) => `${shieldNoteChainId(n)}:${n.commitment}`));
+    for (const n of plain.shieldNotes) {
+      if (!n.commitment || !n.ownerSecret) continue;
+      // Notes exported before X Layer carry no chainId; the backup's
+      // own chainId (BSC 56 for every pre-X-Layer export) applies.
+      if (n.chainId == null) n.chainId = plain.chainId || 56;
+      const k = `${n.chainId}:${n.commitment}`;
+      if (!known.has(k)) {
+        cur.push(n);
+        known.add(k);
+      }
+    }
     saveShieldNotes(cur);
   }
   if (Array.isArray(plain.shieldPending)) {
     const cur = loadShieldPending();
     const known = new Set(cur.map((o) => o.id));
-    for (const op of plain.shieldPending) if (!known.has(op.id)) cur.push(op);
+    for (const op of plain.shieldPending) {
+      if (op.chainId == null) op.chainId = plain.chainId || 56;
+      if (!known.has(op.id)) cur.push(op);
+    }
     saveShieldPending(cur);
   }
   if (plain.creatorSecrets && mem) {
@@ -823,8 +855,14 @@ export async function importTgCredential(text: string): Promise<TgCredentialImpo
     throw new Error('这不是 UNNAMED 的 TG 凭证（在 bot 里发 /export 拿到的那一长串）');
   const router = String(payload.router || '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(router)) throw new Error('凭证里没有有效的隐私池地址');
+  // The router address is identical on BSC and X Layer — the
+  // credential's chainId decides which pool these notes belong to.
+  // Old TG credentials (BSC only) may omit it.
+  const credChainId = payload.chainId == null ? 56 : Number(payload.chainId);
+  if (credChainId !== 56 && credChainId !== 196)
+    throw new Error(`凭证是链 ${credChainId} 的，网站目前只支持 BSC（56）和 X Layer（196）隐私池`);
   const cur = loadShieldNotes();
-  const known = new Set(cur.map((n) => n.commitment));
+  const known = new Set(cur.map((n) => `${shieldNoteChainId(n)}:${n.commitment}`));
   let added = 0, skipped = 0, tokenNotes = 0;
   let bnbWei = 0n;
   for (const entry of payload.notes) {
@@ -838,10 +876,11 @@ export async function importTgCredential(text: string): Promise<TgCredentialImpo
       BigInt(sec.ownerSecret), BigInt(sec.blinding), BigInt(sec.origin)
     ).toString();
     if (sec.commitment != null && String(sec.commitment) !== commitment) { skipped++; continue; }
-    if (known.has(commitment)) { skipped++; continue; }
+    if (known.has(`${credChainId}:${commitment}`)) { skipped++; continue; }
     const index = entry.index ?? sec.index ?? null;
     cur.push({
       id: newId(),
+      chainId: credChainId,
       routerAddress: router,
       token: token ? token.toLowerCase() : null,
       amount: amount.toString(),
@@ -859,7 +898,7 @@ export async function importTgCredential(text: string): Promise<TgCredentialImpo
       createdAt: Date.now(),
       source: 'tg-credential',
     });
-    known.add(commitment);
+    known.add(`${credChainId}:${commitment}`);
     added++;
     if (token) tokenNotes++; else bnbWei += amount;
   }
@@ -867,6 +906,6 @@ export async function importTgCredential(text: string): Promise<TgCredentialImpo
   await flushVaultPersist();
   return {
     added, skipped, total: cur.length, bnbWei: bnbWei.toString(), tokenNotes,
-    router, chainId: payload.chainId == null ? null : Number(payload.chainId),
+    router, chainId: credChainId,
   };
 }

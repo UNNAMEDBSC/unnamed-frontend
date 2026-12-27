@@ -2,9 +2,7 @@ import React from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import type { RouteView, ThemeId } from '@/types/protocol';
-import { activeNetwork, APP_CONFIG } from '@/adapters/config';
-
-const NET = activeNetwork();
+import { APP_CONFIG, networkForChain } from '@/adapters/config';
 
 const NAV_ITEMS: { id: RouteView; num: string }[] = [
   { id: 'product', num: '01' },
@@ -31,8 +29,13 @@ export const TopHeader: React.FC = () => {
     chainError,
     vaultStatus,
     setOnboardingOpen,
+    chainId,
+    poolChains,
+    setChainId,
   } = useAppStore();
+  const NET = networkForChain(chainId);
   const { t, locale, toggleLocale } = useI18n();
+  const shieldedUnit = chainId === 196 ? t.header.shieldedOkbUnit : t.header.shieldedBnbUnit;
 
   const subtitle =
     theme === 'dossier'
@@ -43,9 +46,11 @@ export const TopHeader: React.FC = () => {
 
   const networkLabel = chainError
     ? t.header.offline
-    : NET.isTestnet
-      ? t.header.networkTestnet
-      : 'BSC MAINNET';
+    : chainId === 196
+      ? 'X LAYER MAINNET'
+      : NET.isTestnet
+        ? t.header.networkTestnet
+        : 'BSC MAINNET';
 
   return (
     <header className="w-full border-b border-line bg-bg sticky top-0 z-40">
@@ -197,6 +202,38 @@ export const TopHeader: React.FC = () => {
             </div>
           </div>
 
+          {/* Pool chain switcher: BSC / X Layer (separate pools) */}
+          {poolChains.length > 1 && (
+            <div
+              className="flex items-stretch border-r border-line shrink-0"
+              role="group"
+              aria-label="Privacy pool chain"
+            >
+              {poolChains.map((cid) => {
+                const active = chainId === cid;
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => void setChainId(cid)}
+                    className="px-2.5 sm:px-3 py-2.5 xl:py-2 text-[12px] font-mono font-semibold tracking-[0.040em] border-r last:border-r-0 border-line/30 transition-colors whitespace-nowrap min-h-[44px]"
+                    style={{
+                      backgroundColor: active ? 'var(--accent)' : 'transparent',
+                      color: active ? 'var(--bg)' : 'var(--text-muted)',
+                    }}
+                    title={
+                      cid === 196
+                        ? 'X Layer privacy pool (OKB, Uniswap V3)'
+                        : 'BSC privacy pool (BNB)'
+                    }
+                  >
+                    {cid === 196 ? t.header.chainXlayer : t.header.chainBsc}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* 3-State Structural Theme Switcher: 密卷 / 黑匣 / 银盐 */}
           <div
             className="flex items-stretch flex-1 xl:flex-none border-r border-line shrink-0"
@@ -268,7 +305,7 @@ export const TopHeader: React.FC = () => {
             {account?.isReady ? (
               <>
                 <span className="text-xs font-mono font-semibold tnum">
-                  {shieldedBnbBalance.toFixed(2)} {t.header.shieldedBnbUnit}
+                  {shieldedBnbBalance.toFixed(2)} {shieldedUnit}
                 </span>
                 <span className="text-[12px] font-mono tracking-[0.040em] text-muted flex items-center justify-end gap-1.5 mt-0.5">
                   <span

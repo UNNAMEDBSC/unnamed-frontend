@@ -28,7 +28,32 @@
  * income. Buyback target is owner-configured; buckets are
  * owner-withdrawable.
  */
-export type NetworkId = 'testnet' | 'mainnet';
+export type NetworkId = 'testnet' | 'mainnet' | 'xlayer';
+/** Chains with a live privacy pool in this build. Mainnet build ships
+ *  BSC (56) + X Layer (196) — two separate pools, notes never mix.
+ *  Testnet build ships BSC testnet (97) only, so a testnet bundle can
+ *  never point at the X Layer mainnet pool. */
+export type PoolChainId = 56 | 97 | 196;
+export const IS_MAINNET_BUILD = import.meta.env.VITE_NETWORK === 'mainnet';
+export const POOL_CHAINS: readonly PoolChainId[] = IS_MAINNET_BUILD ? [56, 196] : [97];
+export const DEFAULT_POOL_CHAIN_ID: PoolChainId = IS_MAINNET_BUILD ? 56 : 97;
+
+const CHAIN_STORAGE_KEY = 'unnamed.chainId.v1';
+let selectedChainId: PoolChainId = (() => {
+  try {
+    const saved = Number(localStorage.getItem(CHAIN_STORAGE_KEY));
+    if ((POOL_CHAINS as readonly number[]).includes(saved)) return saved as PoolChainId;
+  } catch { /* storage unavailable */ }
+  return DEFAULT_POOL_CHAIN_ID;
+})();
+/** Currently selected pool chain (AppContext owns the React state and
+ *  mirrors it here so adapter defaults follow the UI selection). */
+export function getSelectedChainId(): PoolChainId { return selectedChainId; }
+export function setSelectedChainId(chainId: PoolChainId): void {
+  if (!(POOL_CHAINS as readonly number[]).includes(chainId)) return;
+  selectedChainId = chainId;
+  try { localStorage.setItem(CHAIN_STORAGE_KEY, String(chainId)); } catch { /* ignore */ }
+}
 
 export interface NetworkConfig {
   id: NetworkId;
@@ -52,6 +77,23 @@ export interface NetworkConfig {
   /** ShieldRouter multi-asset privacy trading pool (website + TG). */
   shieldRouterAddress: string;
   shieldRouterDeployBlock: number;
+  /** Short UI label, e.g. 'BSC' / 'X Layer'. */
+  shortName: string;
+  /** 1% trade-fee split on THIS chain (shares of the fee). BSC:
+   *  50 buyback / 10 relayer / 20 ops / 20 referral. X Layer:
+   *  90 deploy wallet / 10 relayer / 0 burn (ShieldRouterXLayer). */
+  feeSplit: readonly { key: string; pct: number }[];
+  /** Whether a relayer instance serves this chain yet. X Layer: not
+   *  yet (2026-12-26) — trades/withdrawals self-submit from the
+   *  wallet until the X Layer relayer is live. Never route X Layer
+   *  submissions to the BSC relayer: the router address is the same
+   *  on both chains, so chainId is the only thing telling them apart. */
+  relayerLive: boolean;
+  /** Bootstrap leaf list (public commitments) + the block it covers,
+   *  so first load does not scan from the deploy block over a public
+   *  RPC with a 100-block getLogs cap. Root is verified vs chain
+   *  before use; a stale seed only costs extra scanning. */
+  leafSeed?: { leaves: string[]; lastBlock: number };
 }
 
 export interface ProtocolRuntimeConfig {
@@ -131,6 +173,14 @@ const TESTNET: NetworkConfig = {
     factoryDeployBlock: 0,
     shieldRouterAddress: TESTNET_SHIELD_ROUTER_ADDRESS,
     shieldRouterDeployBlock: TESTNET_SHIELD_ROUTER_DEPLOY_BLOCK,
+    shortName: 'BSC Testnet',
+    feeSplit: [
+      { key: 'buyback', pct: 50 },
+      { key: 'relayer', pct: 10 },
+      { key: 'ops', pct: 20 },
+      { key: 'referral', pct: 20 },
+    ],
+    relayerLive: true,
 };
 const MAINNET: NetworkConfig = {
     id: 'mainnet',
@@ -151,21 +201,76 @@ const MAINNET: NetworkConfig = {
     factoryDeployBlock: 0,
     shieldRouterAddress: '0x26C032BDa064b5a96b21bd3dB29266119adFB253',
     shieldRouterDeployBlock: 140385000,
+    shortName: 'BSC',
+    feeSplit: [
+      { key: 'buyback', pct: 50 },
+      { key: 'relayer', pct: 10 },
+      { key: 'ops', pct: 20 },
+      { key: 'referral', pct: 20 },
+    ],
+    relayerLive: true,
 };
+/** X Layer mainnet privacy pool, deployed 2026-12-26 (ShieldRouterXLayer
+ *  + UniswapV3Adapter channel 1). NOTE: the router address is identical
+ *  to BSC (same deployer nonce sequence) — chainId is part of a note's
+ *  identity everywhere. Native coin OKB; fee 1% = 90% deploy wallet /
+ *  10% relayer / 0% burn. Cold start: anonymity set begins at zero. */
+const XLAYER: NetworkConfig = {
+    id: 'xlayer',
+    chainId: 196,
+    chainName: 'X Layer',
+    isTestnet: false,
+    nativeSymbol: 'OKB',
+    rpcUrl: 'https://rpc.xlayer.tech',
+    rpcFallbackUrls: ['https://xlayerrpc.okx.com'],
+    explorerUrl: 'https://www.oklink.com/xlayer',
+    poolAddress: '0x26C032BDa064b5a96b21bd3dB29266119adFB253',
+    deployBlock: 79530139,
+    factoryAddress: '',
+    factoryDeployBlock: 0,
+    shieldRouterAddress: '0x26C032BDa064b5a96b21bd3dB29266119adFB253',
+    shieldRouterDeployBlock: 79530139,
+    shortName: 'X Layer',
+    feeSplit: [
+      { key: 'deploy', pct: 90 },
+      { key: 'relayer', pct: 10 },
+      { key: 'burn', pct: 0 },
+    ],
+    relayerLive: false,
+    leafSeed: {
+      lastBlock: 79530569,
+      leaves: [
+        '51871966962455587829471576462579159172580775980882689967124812891453800648152',
+        '6848363547738896504846735210511057465450423972974548930160740833948788408581',
+        '30867672243503526375171636401635863759005423778277869921062103475774898181898',
+        '10657561274371718978910391930234231519404340937180583853113706302690665205337',
+        '7733207122255813961437544897248988240776342558984793012993256698637534712505',
+      ],
+    },
+};
+export const NETWORK_BY_CHAIN_ID: Record<number, NetworkConfig> = IS_MAINNET_BUILD
+  ? { 56: MAINNET, 196: XLAYER }
+  : { 97: TESTNET };
+export function networkForChain(chainId: number): NetworkConfig {
+  const net = NETWORK_BY_CHAIN_ID[chainId];
+  if (!net) throw new Error(`No UNNAMED privacy pool on chain ${chainId} in this build`);
+  return net;
+}
 // Only the build-time selected network ships: a mainnet bundle contains
 // no testnet addresses/symbols at all (and vice versa).
-export const NETWORKS: Record<NetworkId, NetworkConfig> =
-  import.meta.env.VITE_NETWORK === 'mainnet'
-    ? { mainnet: MAINNET, testnet: MAINNET }
-    : { testnet: TESTNET, mainnet: MAINNET };
+export const NETWORKS: Record<NetworkId, NetworkConfig> = IS_MAINNET_BUILD
+  ? { mainnet: MAINNET, testnet: MAINNET, xlayer: XLAYER }
+  : { testnet: TESTNET, mainnet: MAINNET, xlayer: XLAYER };
 /** Active pool (follows build network; never a cross-network fallback). */
 export const DEFAULT_SHIELD_ROUTER_ADDRESS = activeNetwork().shieldRouterAddress;
 export const DEFAULT_SHIELD_ROUTER_DEPLOY_BLOCK =
   activeNetwork().shieldRouterDeployBlock;
 
-export function activeNetwork(): NetworkConfig {
-  const id = (import.meta.env.VITE_NETWORK as string) === 'mainnet' ? 'mainnet' : 'testnet';
-  return NETWORKS[id];
+export function activeNetwork(chainId?: number): NetworkConfig {
+  // Explicit branch (not ??): keeps the chainId argument obviously
+  // live for bundler treeshaking in every entry configuration.
+  if (chainId === undefined) return networkForChain(selectedChainId);
+  return networkForChain(chainId);
 }
 
 export type PoolKind = 'platform' | 'standard';
@@ -215,10 +320,14 @@ const splitUrls = (raw: string | undefined): string[] =>
     .map((u) => u.trim().replace(/\/$/, ''))
     .filter(Boolean);
 
-export function getRuntimeConfig(): ProtocolRuntimeConfig {
+export function getRuntimeConfig(chainId?: number): ProtocolRuntimeConfig {
   const env = import.meta.env;
-  const network = activeNetwork();
-  const poolAddress = env.VITE_POOL_ADDRESS || network.poolAddress;
+  const network =
+    chainId === undefined ? activeNetwork() : networkForChain(chainId);
+  const isBsc = network.chainId === 56 || network.chainId === 97;
+  // Legacy env overrides describe the BSC pool only; they must never
+  // leak into the X Layer config (same router address, different chain).
+  const poolAddress = (isBsc && env.VITE_POOL_ADDRESS) || network.poolAddress;
   const factoryAddress = network.factoryAddress;
   if (!poolAddress || !network.shieldRouterAddress) {
     throw new Error(
@@ -226,12 +335,18 @@ export function getRuntimeConfig(): ProtocolRuntimeConfig {
         'Refusing to fall back to another network\'s addresses.'
     );
   }
-  const rpcUrls = env.VITE_RPC_URL
-    ? [env.VITE_RPC_URL]
-    : [network.rpcUrl, ...network.rpcFallbackUrls];
-  const relayerUrls = splitUrls(env.VITE_RELAYER_URLS);
-  if (!relayerUrls.length) relayerUrls.push(...splitUrls(env.VITE_RELAYER_URL));
-  if (!relayerUrls.length) {
+  const rpcUrls =
+    isBsc && env.VITE_RPC_URL
+      ? [env.VITE_RPC_URL]
+      : !isBsc && env.VITE_XLAYER_RPC_URL
+        ? [env.VITE_XLAYER_RPC_URL]
+        : [network.rpcUrl, ...network.rpcFallbackUrls];
+  const relayerUrls = isBsc
+    ? splitUrls(env.VITE_RELAYER_URLS)
+    : splitUrls(env.VITE_XLAYER_RELAYER_URLS);
+  if (!isBsc && !relayerUrls.length) relayerUrls.push('https://relay.unnamed.meme/xlayer');
+  if (isBsc && !relayerUrls.length) relayerUrls.push(...splitUrls(env.VITE_RELAYER_URL));
+  if (isBsc && !relayerUrls.length) {
     // Relay subdomain only (Cloudflare-proxied, CORS open, verified
     // live). The old same-origin /relay-api Pages proxy is removed:
     // its Worker fetch to the bare-IP upstream returns Cloudflare
@@ -248,29 +363,29 @@ export function getRuntimeConfig(): ProtocolRuntimeConfig {
     rpcUrl: rpcUrls[0],
     rpcUrls,
     poolAddress,
-    deployBlock: Number(env.VITE_DEPLOY_BLOCK || network.deployBlock),
+    deployBlock: Number((isBsc && env.VITE_DEPLOY_BLOCK) || network.deployBlock),
     factoryAddress,
     factoryDeployBlock: Number(env.VITE_FACTORY_DEPLOY_BLOCK || network.factoryDeployBlock),
-    indexerUrl: (env.VITE_INDEXER_URL || 'http://127.0.0.1:8788').replace(/\/$/, ''),
+    indexerUrl: (env.VITE_INDEXER_URL || '').replace(/\/$/, ''), // empty = no indexer; RPC scan fallback, never probe localhost
     relayerUrls,
     relayerUrl: relayerUrls[0],
     circuits: {
-      spendWasmUrl: env.VITE_SPEND_WASM_URL || 'circuits/spend_split.wasm',
-      spendZkeyUrl: env.VITE_SPEND_ZKEY_URL || 'circuits/spend_groth16_final.zkey',
+      spendWasmUrl: env.VITE_SPEND_WASM_URL || '/circuits/spend_split.wasm',
+      spendZkeyUrl: env.VITE_SPEND_ZKEY_URL || '/circuits/spend_groth16_final.zkey',
       standardSpendWasmUrl:
-        env.VITE_STANDARD_SPEND_WASM_URL || 'circuits/standard_spend_split.wasm',
+        env.VITE_STANDARD_SPEND_WASM_URL || '/circuits/standard_spend_split.wasm',
       standardSpendZkeyUrl:
-        env.VITE_STANDARD_SPEND_ZKEY_URL || 'circuits/standard_spend_groth16_final.zkey',
-      withdrawWasmUrl: env.VITE_WITHDRAW_WASM_URL || 'circuits/withdraw.wasm',
-      withdrawZkeyUrl: env.VITE_WITHDRAW_ZKEY_URL || 'circuits/withdraw_groth16_final.zkey',
-      dividendWasmUrl: env.VITE_DIVIDEND_WASM_URL || 'circuits/dividend_claim.wasm',
-      dividendZkeyUrl: env.VITE_DIVIDEND_ZKEY_URL || 'circuits/dividend_groth16_final.zkey',
-      spendMultiWasmUrl: env.VITE_SPEND_MULTI_WASM_URL || 'circuits/spend_split_multi.wasm',
+        env.VITE_STANDARD_SPEND_ZKEY_URL || '/circuits/standard_spend_groth16_final.zkey',
+      withdrawWasmUrl: env.VITE_WITHDRAW_WASM_URL || '/circuits/withdraw.wasm',
+      withdrawZkeyUrl: env.VITE_WITHDRAW_ZKEY_URL || '/circuits/withdraw_groth16_final.zkey',
+      dividendWasmUrl: env.VITE_DIVIDEND_WASM_URL || '/circuits/dividend_claim.wasm',
+      dividendZkeyUrl: env.VITE_DIVIDEND_ZKEY_URL || '/circuits/dividend_groth16_final.zkey',
+      spendMultiWasmUrl: env.VITE_SPEND_MULTI_WASM_URL || '/circuits/spend_split_multi.wasm',
       spendMultiZkeyUrl:
-        env.VITE_SPEND_MULTI_ZKEY_URL || 'circuits/spend_multi_groth16_final.zkey',
-      withdrawMultiWasmUrl: env.VITE_WITHDRAW_MULTI_WASM_URL || 'circuits/withdraw_multi.wasm',
+        env.VITE_SPEND_MULTI_ZKEY_URL || '/circuits/spend_multi_groth16_final.zkey',
+      withdrawMultiWasmUrl: env.VITE_WITHDRAW_MULTI_WASM_URL || '/circuits/withdraw_multi.wasm',
       withdrawMultiZkeyUrl:
-        env.VITE_WITHDRAW_MULTI_ZKEY_URL || 'circuits/withdraw_multi_groth16_final.zkey',
+        env.VITE_WITHDRAW_MULTI_ZKEY_URL || '/circuits/withdraw_multi_groth16_final.zkey',
     },
     explorerUrl: network.explorerUrl,
   };
@@ -328,3 +443,7 @@ export const APP_CONFIG: AppConfig = {
   flapPoolDeployBlock: activeNetwork().shieldRouterDeployBlock,
   channels: ['PancakeSwap', 'flap'],
 };
+/** Trading channels on a given pool chain (display copy). */
+export function channelsForChain(chainId: number): readonly string[] {
+  return chainId === 196 ? ['Uniswap V2', 'Uniswap V3', 'Uniswap V4', 'flap', 'Multi-hop'] : APP_CONFIG.channels;
+}

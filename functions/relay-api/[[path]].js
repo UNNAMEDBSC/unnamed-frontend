@@ -1,8 +1,8 @@
-// Same-origin HTTPS proxy to the relayer.
-// Browser -> https://unnamed.meme/relay-api/* -> https://relay.unnamed.meme/*
+// Same-origin HTTPS proxy to the relayer (origin is HTTP-only for now).
+// Browser -> https://unnamed.meme/relay-api/* -> http://45.77.170.100/*
 // Removes mixed-content blocking without exposing user secrets: payloads
 // are ZK proofs + public signals only; note secrets never leave device.
-const ORIGIN = 'https://relay.unnamed.meme';
+const ORIGIN = 'http://45.77.170.100';
 const ALLOWED = new Set(['health', 'relay/trade', 'relay/withdraw']);
 export async function onRequest(context) {
   const { request, params } = context;

@@ -36,7 +36,7 @@ import {
   toUtf8Bytes,
 } from 'ethers';
 import type { Eip1193Provider } from '@/types/protocol';
-import { getRuntimeConfig, type ProtocolRuntimeConfig } from '@/adapters/config';
+import { DEFAULT_POOL_CHAIN_ID, getRuntimeConfig, type ProtocolRuntimeConfig } from '@/adapters/config';
 import { getProvider } from '@/adapters/chain';
 import type { ShieldQuote } from '@/adapters/shieldRouter';
 import { ownerId, randomField } from '@/lib/poseidon2';
@@ -110,7 +110,7 @@ export async function fetchLaunchCandles(args: {
   intervalSec: number;
   cfg?: ProtocolRuntimeConfig;
 }): Promise<LaunchCandle[]> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const token = getAddress(args.token);
   const points = await withRpcRotation(cfg, async (curve, provider) => {
     const head = await provider.getBlockNumber();
@@ -426,7 +426,7 @@ async function fetchLaunchMeta(
  * in best-effort. No indexer, no placeholder data.
  */
 export async function fetchLaunchCoins(
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<LaunchCoin[]> {
   const count = await withRpcRotation(cfg, async (curve) =>
     Number(await curve.launchedCount())
@@ -516,8 +516,10 @@ export async function createCoin(args: {
   account: string;
   params: CreateCoinParams;
   cfg?: ProtocolRuntimeConfig;
+  /** ML-DSA-65 signed launch via PQLaunchAuthorizer (fail-closed pre-Hooke). */
+  pq?: boolean;
 }): Promise<{ txHash: string; token: string }> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const p = args.params;
   const creator = getAddress(args.account);
   const creatorSecret = randomField();
@@ -579,6 +581,11 @@ export async function createCoin(args: {
     creatorAddress: creator,
   });
   const signer = await signerOf(args.walletProvider);
+  if (args.pq) {
+    const { submitPqLaunch } = await import('@/adapters/pqLaunch');
+    const res = await submitPqLaunch({ signer, extraData, cfg });
+    return { txHash: res.txHash, token: getAddress(token) };
+  }
   const curve = new Contract(CURVE_ADDRESS, CURVE_ABI as unknown as string[], signer);
   const tx = await curve.createToken(extraData);
   const receipt = await tx.wait();
@@ -600,7 +607,7 @@ export async function quoteCurveShield(args: {
   amountIn: bigint;
   cfg?: ProtocolRuntimeConfig;
 }): Promise<ShieldQuote> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const curve = curveRead(cfg);
   const token = getAddress(args.token);
   if (args.isBuy) {
@@ -716,7 +723,7 @@ export async function quotePublicTrade(args: {
   graduated: boolean;
   cfg?: ProtocolRuntimeConfig;
 }): Promise<bigint> {
-  const cfg = args.cfg ?? getRuntimeConfig();
+  const cfg = args.cfg ?? getRuntimeConfig(DEFAULT_POOL_CHAIN_ID);
   const token = getAddress(args.token);
   if (!args.graduated) {
     const curve = curveRead(cfg);
@@ -739,7 +746,7 @@ export async function quotePublicTrade(args: {
 
 export async function fetchCreatorClaimable(
   token: string,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<{ baseAmount: bigint; rebateBnbAmount: bigint }> {
   const curve = curveRead(cfg);
   const [baseAmount, rebateBnbAmount] = await curve.creatorClaimable(getAddress(token));
@@ -748,7 +755,7 @@ export async function fetchCreatorClaimable(
 
 export async function fetchCreatorTokens(
   creator: string,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<string[]> {
   const curve = curveRead(cfg);
   const tokens: string[] = await curve.creatorTokens(getAddress(creator));
@@ -770,7 +777,7 @@ export async function claimCreatorFees(args: {
 export async function fetchPublicTokenBalance(
   token: string,
   account: string,
-  cfg: ProtocolRuntimeConfig = getRuntimeConfig()
+  cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): Promise<bigint> {
   const erc = new Contract(
     getAddress(token),

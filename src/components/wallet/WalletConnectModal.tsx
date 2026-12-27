@@ -5,9 +5,7 @@ import type { WalletProviderInfo } from '@/types/protocol';
 import { discoverEip6963Wallets } from '@/lib/wallet';
 import { fmtNum, shortenHex } from '@/lib/crypto';
 import { BackupPanel } from '@/components/backup/BackupPanel';
-import { activeNetwork } from '@/adapters/config';
-
-const NET = activeNetwork();
+import { networkForChain } from '@/adapters/config';
 
 export const WalletConnectModal: React.FC = () => {
   const {
@@ -22,7 +20,13 @@ export const WalletConnectModal: React.FC = () => {
     pushToast,
     theme,
     setOnboardingOpen,
+    chainId,
   } = useAppStore();
+  const NET = networkForChain(chainId);
+  const L = (text: string): string =>
+    chainId === 196
+      ? text.replace(/BSC MAINNET \(56\)/g, 'X LAYER (196)').replace(/BSC MAINNET/g, 'X LAYER').replace(/BSC/g, 'X Layer').replace(/BNB/g, 'OKB')
+      : text;
   const { t } = useI18n();
 
   const [detectedWallets, setDetectedWallets] = useState<WalletProviderInfo[]>([]);
@@ -76,7 +80,7 @@ export const WalletConnectModal: React.FC = () => {
         <div className="px-4 sm:px-6 py-4 border-b border-line flex items-center justify-between gap-3 bg-surface">
           <div>
             <div className="text-[12px] font-mono tracking-[0.070em] text-muted uppercase">
-              BLS12-381 // EIP-6963 // {NET.isTestnet ? 'BSC TESTNET' : 'BSC MAINNET'} {NET.chainId}
+              BLS12-381 // EIP-6963 // {NET.isTestnet ? 'BSC TESTNET' : NET.chainName.toUpperCase()} {NET.chainId}
             </div>
             <h2
               className={
@@ -105,7 +109,7 @@ export const WalletConnectModal: React.FC = () => {
               color: !account ? 'var(--text-inverse)' : 'var(--text-muted)',
             }}
           >
-            {t.walletModal.step1Label}
+            {L(t.walletModal.step1Label)}
           </div>
           <div
             className="px-3 sm:px-5 py-2.5 break-words"
@@ -166,7 +170,7 @@ export const WalletConnectModal: React.FC = () => {
                   </div>
                 ) : (
                   <div className="border border-line p-4 bg-recessed font-mono text-xs leading-relaxed text-muted">
-                    {t.walletModal.noWalletFound}
+                    {L(t.walletModal.noWalletFound)}
                   </div>
                 )}
               </div>

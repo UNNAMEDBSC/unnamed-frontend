@@ -20,6 +20,33 @@ export const QuantumPanel: React.FC<{ t: any }> = ({ t }) => (
       <p className="text-muted">{t.quantumGas}</p>
     </div>
 
+    <div className="border border-line bg-recessed p-3.5 text-[12px] leading-relaxed space-y-2">
+      <div className="font-semibold text-ink">{t.quantumXlayerTitle}</div>
+      <p className="text-muted">{t.quantumXlayerBody}</p>
+    </div>
+
+    <div className="border border-line/50 bg-recessed p-3.5 text-[12px] leading-relaxed space-y-2">
+      <div className="font-semibold text-ink">{t.quantumEvidenceTitle}</div>
+      <p className="text-muted">{t.quantumEvidenceBody}</p>
+      <ul className="space-y-1.5">
+        <li>
+          <a className="text-accent underline underline-offset-2 break-all" href="https://testnet.bscscan.com/tx/0x2b432bd23a840323f8874fbc21ee7898df727be6ac0713bd41e38371a80dc825" target="_blank" rel="noreferrer">
+            {t.quantumEvidenceDeploy} ↗
+          </a>
+        </li>
+        <li>
+          <a className="text-accent underline underline-offset-2 break-all" href="https://testnet.bscscan.com/tx/0x7a7d6f0bbf6912089aa6bfd899940c22b4f1b315733b1a6763c4bc7dff953d0e" target="_blank" rel="noreferrer">
+            {t.quantumEvidenceAttest} ↗
+          </a>
+        </li>
+        <li>
+          <a className="text-accent underline underline-offset-2 break-all" href="https://x.com/UNNAMED__BSC/status/2135187919317143825" target="_blank" rel="noreferrer">
+            {t.quantumEvidenceArticle} ↗
+          </a>
+        </li>
+      </ul>
+    </div>
+
     <button
       type="button"
       disabled

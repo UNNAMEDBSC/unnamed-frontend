@@ -2,7 +2,6 @@ import React from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import { activeNetwork, APP_CONFIG } from '@/adapters/config';
-import { DualPoolEntryCard } from './DualPoolView';
 import {
   ChannelList,
   Eyebrow,
@@ -61,10 +60,6 @@ export const ProductView: React.FC = () => {
         <PrimaryBtn onClick={() => navigate('deposit')}>{p.ctaDeposit}</PrimaryBtn>
         <GhostBtn onClick={() => navigate('tg')}>{p.ctaTg}</GhostBtn>
         <GhostBtn onClick={() => navigate('trade')}>{p.ctaTrade}</GhostBtn>
-      </div>
-
-      <div className="mt-6 max-w-[760px]">
-        <DualPoolEntryCard />
       </div>
 
       <button

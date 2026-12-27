@@ -13,10 +13,9 @@ interface Section {
 
 /**
  * Docs — mechanism documentation for the BSC privacy trading app.
- * English is the primary text; Chinese mirrors it. Status statements
- * stay truthful: BSC testnet only, mainnet not live, no date promised,
- * TG link and new app pool address are configuration placeholders
- * until filled.
+ * English is the primary text; Chinese mirrors it. BSC mainnet live
+ * since 2026-12-20; privacy launch + cross-chain live 2026-12-23.
+ * Quantum account is Coming soon (testnet prototype only).
  */
 const EN: Section[] = [
   {
@@ -24,7 +23,7 @@ const EN: Section[] = [
     title: 'What UNNAMED is',
     body: [
       'UNNAMED is a privacy trading app on BNB Smart Chain. Prices are public. Positions are not.',
-      'Deposit BNB into the privacy pool, buy and sell BSC tokens with no name on your position, sell, and withdraw to any address you choose. The Telegram bot are the main trading entry; this site is the product page and the deposit entry.',
+      'Deposit BNB into the privacy pool, buy and sell BSC tokens with no name on your position, sell, and withdraw to any address you choose. Trade on this site (self-custodial, proofs made locally) or in the Telegram bot (custodial) — same privacy pool.',
       'No holder list. No wallet to follow.',
     ],
   },
@@ -32,7 +31,7 @@ const EN: Section[] = [
     num: '02',
     title: 'Current status — read this first',
     body: [
-      'UNNAMED runs on BSC mainnet (chain 56). Deposits are uncapped — deposit any amount of BNB.',
+      'UNNAMED runs on BSC mainnet (chain 56) and X Layer mainnet (chain 196), as two separate privacy pools. Switch chains in the top bar. Deposits are uncapped on both — deposit any amount of BNB or OKB.',
       'The deposit page shows exactly which pool deposits use. Do not trust bot links sent privately.',
       'Start small and verify deposits and withdrawals work for you before moving larger amounts.',
     ],
@@ -41,7 +40,7 @@ const EN: Section[] = [
     num: '03',
     title: 'Channels — not bound to one market',
     body: [
-      'Any BSC token can be traded privately. Paste a contract address and routing is automatic — PancakeSwap, flap, four and other BSC markets are all within coverage. UNNAMED is not tied to a single market or a single token list.',
+      'Any BSC token can be traded privately. Paste a contract address and routing is automatic — PancakeSwap V2/V3, flap and four curves, and multi-hop routes for non-BNB pairs (including stock-paired meme tokens) are all within coverage. UNNAMED is not tied to a single market or a single token list.',
       'Trading settles through the privacy pool against the market where the token lives. The market sees a trade; it does not see your wallet or your total position.',
     ],
   },
@@ -51,7 +50,7 @@ const EN: Section[] = [
     body: [],
     bullets: [
       'Deposit: send BNB from your wallet into the privacy pool on the Deposit page. You receive private notes.',
-      'Trade: in the Telegram bot, buy BSC tokens from your shielded balance. A relayer submits the trade and pays gas, so your wallet never appears next to it.',
+      'Trade: on this site or in the Telegram bot, buy BSC tokens from your shielded balance. A relayer submits the trade and pays gas, so your wallet never appears next to it.',
       'Hold: your position has no name on it. There is no holder list and no wallet to copy.',
       'Sell and withdraw: sell inside the pool, then withdraw. Withdrawals are free and can go to any address. Withdrawing to a fresh address is more private, but the withdrawal amount, time and recipient address are still public on-chain.',
     ],
@@ -79,7 +78,7 @@ const EN: Section[] = [
     num: '07',
     title: 'Fees',
     body: [
-      'Trading fee: 1% per trade — 50% buys back the designated token, 10% goes to the relayer wallet, 20% is operations income, 20% goes to referral rewards. Invite friends to trade in the TG bot and you earn 20% of the protocol fees they pay; rewards accrue per trade and any amount can be claimed into your shielded balance, claim gas paid by the relayer wallet. The first 100 inviters claim with no holding required; from inviter #101, claiming requires holding at least 100,000 UNN in the privacy pool. The buyback target is configured by the protocol owner. Protocol income buckets are owner-withdrawable; user note liabilities are never touched.',
+      'Trading fee: 1% per trade — 50% buys back and burns UNN, 10% goes to the relayer wallet, 20% is operations income, 20% goes to referral rewards. Invite friends to trade in the TG bot and you earn 20% of the protocol fees they pay; rewards accrue per trade and any amount can be claimed into your shielded balance, claim gas paid by the relayer wallet. The first 100 inviters claim with no holding required; from inviter #101, claiming requires holding at least 100,000 UNN in the privacy pool. Protocol income buckets are owner-withdrawable; user note liabilities are never touched.',
       'Deposits and withdrawals are free. The only protocol income is the 1% trade service fee. Relayer gas is paid by the relayer and covered from the relayer share of protocol revenue.',
     ],
   },
@@ -95,7 +94,8 @@ const EN: Section[] = [
     num: '09',
     title: 'Telegram entry and safety',
     body: [
-      'The Telegram bot are the main entry for trading. Only use the bot link published on this site; it will never ask for your seed phrase, and neither will we.',
+      'Only use the bot link published on this site; it will never ask for your seed phrase, and neither will we.',
+      'Custody differs by entry and the privacy promise differs with it. This site is self-custodial: note secrets stay on your device and proofs are made locally. The Telegram bot is custodial: the server operates your account and knows which account holds what, even though positions are not public on-chain. Do not treat the two as the same promise.',
       'Your notes are your balance. They live encrypted in your browser on the deposit side, protected by passkey or password, with an encrypted backup file. Lose the notes and the backup, and the funds are gone — no one, including the operator, can recover them.',
     ],
   },
@@ -117,6 +117,49 @@ const EN: Section[] = [
       'Nothing in this document is financial advice or a promise of return.',
     ],
   },
+  {
+    num: '12',
+    title: 'Privacy launch',
+    body: [
+      'New tokens can launch with unnamed buyers, two ways. Privacy Curve: create a token on our own curve (graduation tier 4 or 8 BNB, chosen by the creator); buyers can buy and sell from privacy notes, or publicly with a wallet under a clear warning. Flap Presale: subscribe from privacy notes (minimum 0.01 BNB); when the presale fills, the token is created on flap and bought to graduation in one transaction, and your share arrives as privacy notes. Exiting a flap presale before it fills costs 1%.',
+      'Fees do not stack: a privacy-pool trade costs 1% in total on the curve (creator 0.3%, protocol 0.7%), and any creator-set buy/sell tax is separate. Creating, depositing and withdrawing are free. The creator is not unnamed: creation is wallet-signed and the creator address is public. Flap presale privacy covers BNB-paired tokens; other pair assets are public-subscription only for now.',
+    ],
+  },
+  {
+    num: '13',
+    title: 'Cross-chain',
+    body: [
+      'BNB can move between BSC and Ethereum, Base, X Layer, Robinhood Chain and Solana through Relay, at 1% per transfer each way, separate from the 1% trade fee. Cross-chain privacy is weaker: the bridge sees the order and amount and timing can be linked across chains. Holdings are hidden only after funds enter the privacy pool. Other-chain buying inside the Telegram bot is custodial and is not privacy trading — the server knows those positions.',
+    ],
+  },
+  {
+    num: '14',
+    title: 'Quantum account — coming soon',
+    body: [
+      'An optional ML-DSA-65 signed smart account (BSC Hooke upgrade, BEP-736) for depositing into the pool is prepared but not live: Hooke is expected on BSC mainnet in mid-to-late January 2027 and is not active yet, so nothing here is quantum-resistant today. The full flow runs on BSC testnet as a prototype; evidence links are on the Quantum Account page.',
+      'On X Layer the ML-DSA-65 signature precompile is already live on mainnet, but our quantum-safe account entry there is phase 2 and not open yet. Scope, plainly: post-quantum covers the account signature layer only — the Groth16 privacy proofs are not post-quantum, and neither chain is fully quantum-resistant.',
+    ],
+  },
+  {
+    num: '15',
+    title: 'X Layer pool',
+    body: [
+      'The X Layer pool (chain 196, live since 2026-12-26) is a separate privacy pool: deposit OKB, trade any X Layer token (Uniswap V2/V3/V4, flap and multi-hop routes), withdraw to any address. ShieldRouter 0x26C032BDa064b5a96b21bd3dB29266119adFB253 — the same contract address as BSC, on a different chain. Notes, balances and anonymity sets never mix across chains; the site keeps credentials separated by chainId.',
+      'Fees on X Layer: deposits and withdrawals free; trading 1% on the OKB side, split 90% deploy wallet / 10% relayer / 0% burn. Privacy launch and multi-hop routing are not on X Layer yet; tokens without a WOKB Uniswap V3 pool cannot be bought there yet.',
+      'Cold start, stated plainly: the X Layer anonymity set begins at zero and is still small, so early deposits and trades are easier to single out than on BSC. Start small. The X Layer relayer is not live yet, so trades and withdrawals are submitted from your own wallet for now — your wallet address is public next to the trade (amounts were always public; positions stay unnamed).',
+    ],
+  },
+  {
+    num: '16',
+    title: 'For AI agents and bots — API / MCP-style integration',
+    body: [
+      'Two modes. Default (no authorization): the user sends a contract address, the agent quotes through the protocol, returns a quote card with a deep link, and the user confirms and trades inside UNNAMED. The agent holds no keys, signs nothing, and never sees the position. Authorized agent-wallet mode (opt-in only): the agent creates a fresh dedicated wallet, the user funds only that wallet and records chains, per-trade/daily limits, scope, max slippage, a withdrawal allowlist and expiry/revocation — then the agent may deposit, buy, sell and withdraw directly inside those limits, reporting every tx hash. A contract address or quote request alone is never trading authorization, and the user’s main wallet is never used. This mode is custodial by the agent operator: whoever controls that wallet key and the note secrets controls the funds.',
+      'Simple flow, authorized mode: 1) agent creates a dedicated address; 2) user funds it with only what the agent may trade; 3) user sends a contract address and amount; 4) agent quotes first (route, 1% fee, min-out, ~15s expiry), persists note secrets before broadcast, keeps a gas reserve, then trades through the privacy pool; 5) sells settle back into pool notes, withdrawals go only to the allowlisted address. Verified on BSC mainnet 2026-12-27: 0.05 BNB funded → 0.045 BNB deposited → 634,796 UNN bought → full position sold → withdrawn, final wallet balance 0.046546 BNB, nothing lost.',
+      'Read-only API, no key required (set a browser-like User-Agent or Cloudflare returns 403/1010). BSC: https://relay.unnamed.meme/v1 — X Layer: https://relay.unnamed.meme/xlayer/v1. Endpoints: /health, /config, /quote?token=&side=&amountInWei=&slippageBps=, /pool/stats. Quotes return the best route (Pancake / flap / multi-hop on BSC; Uniswap V2/V3/V4 / flap / multi-hop on X Layer), the 1% fee split, min-out and expiry — re-quote if expired, reject the zero address and wrapped-native agent-side, and surface NO_ROUTE plainly instead of inventing a price.',
+      'Execution links (default mode): self-custodial web https://unnamed.meme/#/trade?action=buy&token=<token>&amount=<amount>&chain=bsc&ref=<your-id> (chain=xlayer for X Layer; prefills only, never auto-trades) and custodial TG https://t.me/unnamedbsc_bot?start=buy_<token>. In the official bot a bare contract address already returns a quote card.',
+      'Full agent document — MCP-style tool definitions (unnamed_quote, unnamed_deep_link, unnamed_pool_stats, unnamed_config), bot flow, authorized-wallet rules, Node example and a system-prompt snippet: https://unnamed.meme/ai.md. Hard rules: never custody the user’s main-wallet keys or credentials; no auto-execution without recorded authorization; inside authorization, limits are enforced in code, note secrets are persisted before broadcast and never enter chat/logs, “stop” halts immediately; no hidden-amount or absolute-anonymity promises — size and time are public, positions and identity linkage are not.',
+    ],
+  },
 ];
 
 const ZH: Section[] = [
@@ -133,7 +176,7 @@ const ZH: Section[] = [
     num: '02',
     title: '当前状态——先读这一节',
     body: [
-      'UNNAMED 运行在 BSC 主网（链 56）。存款不限额，存多少 BNB 都行。',
+      'UNNAMED 运行在 BSC 主网（链 56）和 X Layer 主网（链 196），是两个分开的隐私池，顶栏切链。两边存款都不限额，BNB / OKB 存多少都行。',
       '存款页会明示当前存款进入哪个池。不要相信私聊发给你的 Bot 链接。',
       '先小额验证存取都通，再放大金额。',
     ],
@@ -180,7 +223,7 @@ const ZH: Section[] = [
     num: '07',
     title: '费用',
     body: [
-      '交易费：每笔 1%——50% 回购指定代币，10% 进中继钱包，20% 运营收入，20% 邀请返佣。邀请好友在 TG Bot 交易，你拿好友所付协议手续费的 20%；返佣逐笔记账，任意金额可提现进隐私余额，提现手续费由中继钱包出。前 100 名邀请人无门槛领取；第 101 名起，领取需先在隐私池持有至少 100,000 UNN。回购标的由协议 owner 配置。协议收入桶 owner 可提取，用户票据负债不受影响。',
+      '交易费：每笔 1%——50% 回购并销毁 UNN，10% 进中继钱包，20% 运营收入，20% 邀请返佣。邀请好友在 TG Bot 交易，你拿好友所付协议手续费的 20%；返佣逐笔记账，任意金额可提现进隐私余额，提现手续费由中继钱包出。前 100 名邀请人无门槛领取；第 101 名起，领取需先在隐私池持有至少 100,000 UNN。协议收入桶 owner 可提取，用户票据负债不受影响。',
       '存款与提现免费。协议收入只有买卖 1% 服务费。中继 gas 由中继垫付，从协议收入的中继份额覆盖。',
     ],
   },
@@ -197,6 +240,7 @@ const ZH: Section[] = [
     title: 'Telegram 入口与安全',
     body: [
       '本站与 TG Bot 都能交易。只用本站公布的 Bot 链接；它永远不会向你要助记词，我们也不会。',
+      '两个入口的托管方式不同，隐私承诺也不同。本站是自托管：票据秘密只在本机，证明在本机生成。TG Bot 是托管：服务器替你操作账户、知道哪个账户持有多少，只是持仓不在链上公开。不要把两者当成同一个承诺。',
       '票据就是你的余额。存款侧票据加密存在浏览器里，由 Passkey 或口令保护，另有加密备份文件。票据和备份都丢了，资金即消失——任何人（包括运营方）都找不回。',
     ],
   },
@@ -216,6 +260,49 @@ const ZH: Section[] = [
     body: [
       'Meme 币波动剧烈，可能归零。隐私改变不了这一点。智能合约与零知识电路存在实现风险，漏洞可能导致资金损失。票据备份是你的责任。隐私技术的监管待遇因司法辖区而异，且可能变化。',
       '本文档不构成财务建议，也不承诺任何收益。',
+    ],
+  },
+  {
+    num: '12',
+    title: '隐私发射',
+    body: [
+      '新币可以让买家无名地参与发射，两条路。隐私曲线：在自有曲线上创建代币（毕业档位 4 或 8 BNB，创建者选）；买家可用隐私票据买卖，也可公开用钱包直买（页面有明确警告）。flap 认购：用隐私票据认购（最低 0.01 BNB）；认满后一笔交易在 flap 创建代币并买到毕业，你的份额以隐私票据到账。认满前退出 flap 认购扣 1%。',
+      '费用不叠加：隐私池在曲线上买卖总共 1%（创建者 0.3%、协议 0.7%），创建者自设的买卖税另算。创建、存款、提现免费。创建者不是无名的：创建由钱包签名，创建地址公开。flap 认购的隐私路径只覆盖 BNB 配对代币；其它配对资产目前只有公开认购。',
+    ],
+  },
+  {
+    num: '13',
+    title: '跨链',
+    body: [
+      'BNB 可经 Relay 在 BSC 与以太坊、Base、X Layer、Robinhood Chain、Solana 之间跨链，每程 1%，与买卖 1% 分开算。跨链隐私弱一档：桥看得到订单，金额和时间可跨链对上；资金进入隐私池之后持仓才隐藏。TG Bot 里的其它链代买是托管、不是隐私交易——服务器知道那些持仓。',
+    ],
+  },
+  {
+    num: '14',
+    title: '抗量子账户——即将上线',
+    body: [
+      '用 ML-DSA-65 签名的智能账户（BSC Hooke 升级，BEP-736）存入隐私池的可选方式已备好但未上线：Hooke 预计 2027 年 1 月中下旬在 BSC 主网激活、目前尚未激活，所以现在没有任何东西是抗量子的。完整流程已在 BSC 测试网以原型跑通，证据链接在抗量子账户页。',
+      'X Layer 主网的 ML-DSA-65 签名预编译已经可用，但我们的抗量子账户入口是二期、还没开放。口径说清：抗量子只覆盖账户签名层——Groth16 隐私证明不是抗量子的，两条链也都不是整链抗量子。',
+    ],
+  },
+  {
+    num: '15',
+    title: 'X Layer 池',
+    body: [
+      'X Layer 池（链 196，2026-12-26 上线）是独立的隐私池：存 OKB，买卖任何 X Layer 代币（Uniswap V2/V3/V4、flap、多跳路由），提现到任意地址。ShieldRouter 0x26C032BDa064b5a96b21bd3dB29266119adFB253——与 BSC 同一个合约地址、不同链。两条链的票据、余额、匿名集互不混用，网站按 chainId 隔离凭证。',
+      'X Layer 费用：存款提现免费；买卖收 OKB 侧 1%，拆分 90% 部署钱包 / 10% 中继 / 0% 销毁。隐私发射和多跳路由还没上 X Layer；没有 WOKB Uniswap V3 池子的币暂时买不了。',
+      '冷启动明说：X Layer 匿名集从零开始、现在还很小，早期的存款和交易比 BSC 更容易被单独认出，先小额。X Layer 中继还没上线，买卖和提现暂时用你自己的钱包提交——钱包地址会公开出现在交易旁边（金额本来就公开；持仓仍然无名）。',
+    ],
+  },
+  {
+    num: '16',
+    title: '给 AI 工具和 Bot——API / MCP 风格接入',
+    body: [
+      '两种模式。默认模式（无授权）：用户发合约地址，工具走协议报价，返回报价卡加深链，用户在 UNNAMED 里确认成交；工具不碰私钥、不签名、看不到持仓。授权钱包模式（用户明确 opt-in 才有）：agent 先创建一个专用新钱包，用户只往这个钱包转它能交易的钱，并记录链、单笔/每日限额、买卖范围、最大滑点、提现白名单地址和到期/撤销条件——之后 agent 可以在限额内直接存入、买入、卖出、提现，每笔报 tx。只发合约地址或只要报价，不等于交易授权；永不用用户主钱包。这个模式是 agent 运营方托管：谁控制这个钱包的钥匙和票据秘密，谁就控制资金，明说不装自托管。',
+      '授权模式简单流程：1）agent 创建专用地址；2）用户把要交易的钱转过去；3）用户发合约地址和金额；4）agent 先报价（路由、1% 费、最小到账、约 15 秒有效期），票据秘密广播前先落盘、留好 gas，再走隐私池成交；5）卖出回到池内票据，提现只到白名单地址。BSC 主网已实测闭环（2026-12-27）：转入 0.05 BNB → 存池 0.045 BNB → 买入 634,796 UNN → 全部卖出 → 提现，钱包最后剩 0.046546 BNB，无丢失。',
+      '只读 API，免 key（必须带浏览器式 User-Agent，否则 Cloudflare 返回 403/1010）。BSC：https://relay.unnamed.meme/v1；X Layer：https://relay.unnamed.meme/xlayer/v1。接口：/health、/config、/quote?token=&side=&amountInWei=&slippageBps=、/pool/stats。报价返回最优路由（BSC 走 Pancake / flap / 多跳；X Layer 走 Uniswap V2/V3/V4 / flap / 多跳）、1% 费拆分、最小到账和有效期——过期重新报价，零地址和包装原生币在 agent 侧拒绝，查不到路由就直说 NO_ROUTE，不编价格。',
+      '成交深链（默认模式）：自托管网站 https://unnamed.meme/#/trade?action=buy&token=<合约>&amount=<金额>&chain=bsc&ref=<你的标识>（X Layer 用 chain=xlayer；只预填、绝不自动成交）；托管 TG https://t.me/unnamedbsc_bot?start=buy_<合约>。官方 bot 里直接发合约地址就会出报价卡。',
+      '完整 AI 文档——MCP 风格工具定义（unnamed_quote、unnamed_deep_link、unnamed_pool_stats、unnamed_config）、bot 流程、授权钱包规则、Node 示例和系统提示词片段：https://unnamed.meme/ai.md。硬规则：永不托管用户主钱包私钥和凭证；没有记录在案的授权不自动成交；有授权时限额必须代码强制、票据秘密广播前落盘且永不进聊天/日志、说“停”立即停；不承诺隐藏金额或绝对匿名——金额和时间公开，持仓和身份关联无名。',
     ],
   },
 ];
@@ -243,7 +330,7 @@ export const DocsView: React.FC = () => {
   return (
     <main className="max-w-[880px] mx-auto w-full flex-1 px-4 md:px-8 py-8 md:py-14 pb-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+3.5rem)] xl:pb-16">
       <p className="text-[12px] font-mono tracking-[0.080em] uppercase text-muted">
-        UNNAMED — {locale === 'zh' ? '文档' : 'Docs'} · v0.2
+        UNNAMED — {locale === 'zh' ? '文档' : 'Docs'} · v0.4 · 2026-12-27
       </p>
       <h1 className="mt-3 text-3xl md:text-5xl font-bold tracking-[-0.02em] leading-tight">
         {locale === 'zh' ? '价格公开，持仓无名。' : 'Prices are public. Positions are not.'}

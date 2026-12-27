@@ -2,9 +2,7 @@ import React, { useState } from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import { passkeyPrfMaybeSupported } from '@/adapters/notes';
-import { activeNetwork } from '@/adapters/config';
-
-const NET = activeNetwork();
+import { networkForChain } from '@/adapters/config';
 
 /**
  * Note-lock gate: first-time setup (Passkey PRF preferred, password
@@ -22,7 +20,9 @@ export const VaultGate: React.FC = () => {
     unlockVaultWithPassword,
     unlockVaultWithPasskey,
     pushToast,
+    chainId,
   } = useAppStore();
+  const NET = networkForChain(chainId);
   const { t } = useI18n();
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -111,7 +111,7 @@ export const VaultGate: React.FC = () => {
       <div className="w-full max-w-[520px] max-h-[92dvh] overflow-y-auto border border-line bg-bg font-mono">
         <div className="px-4 sm:px-6 py-4 border-b border-line bg-surface">
           <div className="text-[12px] tracking-[0.070em] text-muted uppercase">
-            UNNAMED // {NET.isTestnet ? 'BSC TESTNET' : 'BSC MAINNET'} {NET.chainId}
+            UNNAMED // {NET.isTestnet ? 'BSC TESTNET' : NET.chainName.toUpperCase()} {NET.chainId}
           </div>
           <h2 className="text-sm sm:text-base font-semibold tracking-[0.030em] mt-1">{title}</h2>
         </div>

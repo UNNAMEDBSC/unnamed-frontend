@@ -95,7 +95,7 @@ export interface MarketData {
   lastBlock: number | null;
 }
 
-let provider: AbstractProvider | null = null;
+const providers = new Map<string, AbstractProvider>();
 const poolContracts = new Map<string, Contract>();
 
 /**
@@ -110,6 +110,10 @@ const poolContracts = new Map<string, Contract>();
  * only — wallet signing never goes through here.
  */
 export function getProvider(cfg: ProtocolRuntimeConfig = getRuntimeConfig()): AbstractProvider {
+  // Cached per (chainId, RPC list): BSC and X Layer providers must
+  // never be swapped — the pool address is identical on both chains.
+  const cacheKey = cfg.chainId + ':' + (cfg.rpcUrls?.join(',') || cfg.rpcUrl);
+  let provider = providers.get(cacheKey);
   if (!provider) {
     const urls = cfg.rpcUrls?.length ? cfg.rpcUrls : [cfg.rpcUrl];
     const mk = (url: string): JsonRpcProvider => {
@@ -130,6 +134,7 @@ export function getProvider(cfg: ProtocolRuntimeConfig = getRuntimeConfig()): Ab
             cfg.chainId,
             { quorum: 1 }
           );
+    providers.set(cacheKey, provider);
   }
   return provider;
 }
@@ -142,7 +147,7 @@ export function getPoolContract(
   descriptor: PoolDescriptor,
   cfg: ProtocolRuntimeConfig = getRuntimeConfig()
 ): Contract {
-  const key = descriptor.kind + ':' + descriptor.address.toLowerCase();
+  const key = cfg.chainId + ':' + descriptor.kind + ':' + descriptor.address.toLowerCase();
   let c = poolContracts.get(key);
   if (!c) {
     c = new Contract(descriptor.address, abiForKind(descriptor.kind), getProvider(cfg));
@@ -449,6 +454,7 @@ export async function fetchMarketData(
   descriptor: PoolDescriptor = platformDescriptor(cfg)
 ): Promise<MarketData> {
   const base = indexerUrl.replace(/\/$/, '');
+  if (!base) return scanEventsRpc(cfg, descriptor); // no indexer configured
   const q = '?pool=' + encodeURIComponent(descriptor.address);
   try {
     const [tradesRes, leavesRes] = (await Promise.all([
@@ -489,7 +495,7 @@ async function scanEventsRpc(
   const p = getProvider(cfg);
   const c = getPoolContract(descriptor, cfg);
   const latest = await p.getBlockNumber();
-  const key = descriptor.address.toLowerCase();
+  const key = cfg.chainId + ':' + descriptor.address.toLowerCase();
   let cache = rpcScanCache.get(key);
   if (!cache) {
     cache = { leafMap: new Map(), trades: [], lastBlock: (descriptor.deployBlock || 0) - 1 };

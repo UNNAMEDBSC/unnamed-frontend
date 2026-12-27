@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatEther, formatUnits, parseEther, parseUnits } from 'ethers';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
-import { getRuntimeConfig } from '@/adapters/config';
+import { DEFAULT_POOL_CHAIN_ID, getRuntimeConfig } from '@/adapters/config';
 import {
   fetchShieldLeaves,
   quoteShieldTrade,
@@ -33,6 +33,7 @@ import { LaunchChart } from './LaunchChart';
 import { FlapPresaleView } from './FlapPresaleView';
 import { DIVIDEND_ASSETS, dividendAssetEnabled } from '@/adapters/dividendAssets';
 import { ipfsToGateway, uploadAvatarToIpfs } from '@/adapters/ipfs';
+import { PQ_AUTHORIZER_ADDRESS, loadOrCreatePqKey, pqKeyBackupJson, verifyPqToken, type PqVerifyResult } from '@/adapters/pqLaunch';
 
 const inputCls =
   'w-full bg-recessed border border-line px-3 py-3 text-base min-h-[48px] outline-none focus:border-accent';
@@ -67,7 +68,7 @@ function amountToInput(amount: bigint, decimals = 18): string {
  * Privacy Curve. Coin list is read straight from chain
  * (launchedTokens enumeration + curve state), no placeholder data.
  * The Flap Presale tab is wired to the mainnet FlapPrivacyPresale
- * (channel 11) in FlapPresaleView.
+ * (channel 12) in FlapPresaleView.
  *
  * Creation is wallet-signed: the sending address is visible on-chain
  * and the create form says so before the button. Unnamed trades go
@@ -87,7 +88,7 @@ export const LaunchView: React.FC = () => {
   } = useAppStore();
   const { locale } = useI18n();
   const zh = locale === 'zh';
-  const cfg = useMemo(() => ({ ...getRuntimeConfig(), relayerUrls }), [relayerUrls]);
+  const cfg = useMemo(() => ({ ...getRuntimeConfig(DEFAULT_POOL_CHAIN_ID), relayerUrls }), [relayerUrls]);
   const sc = useMemo(() => {
     try {
       return shieldConfig(cfg);
@@ -97,7 +98,12 @@ export const LaunchView: React.FC = () => {
   }, [cfg]);
 
   const [tab, setTab] = useState<'curve' | 'flap'>('curve');
-  const [section, setSection] = useState<'list' | 'create' | 'holdings' | 'docs'>('list');
+  const [section, setSection] = useState<'list' | 'create' | 'holdings' | 'verify' | 'docs'>('list');
+  const [pqLaunch, setPqLaunch] = useState(false);
+  const [pqKeyHash, setPqKeyHash] = useState('');
+  const [verifyAddr, setVerifyAddr] = useState('');
+  const [verifyRes, setVerifyRes] = useState<PqVerifyResult | null>(null);
+  const [verifyErr, setVerifyErr] = useState('');
   const [coins, setCoins] = useState<LaunchCoin[]>([]);
   const [listError, setListError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -149,7 +155,7 @@ export const LaunchView: React.FC = () => {
   const coin = coins.find((c) => c.token === selected) ?? coins[0] ?? null;
 
   const balances = useMemo(
-    () => (sc && vaultStatus === 'unlocked' ? shieldBalances(sc.routerAddress) : null),
+    () => (sc && vaultStatus === 'unlocked' ? shieldBalances(sc.routerAddress, sc.chainId) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sc, vaultStatus, balTick]
   );
@@ -237,7 +243,7 @@ export const LaunchView: React.FC = () => {
   const refreshBalances = useCallback(async () => {
     try {
       const leaves = await fetchShieldLeaves(cfg);
-      reconcileShieldIndices(leaves);
+      reconcileShieldIndices(leaves, cfg.chainId, sc?.routerAddress);
     } catch {
       /* keep local view */
     }
@@ -500,6 +506,7 @@ export const LaunchView: React.FC = () => {
         walletProvider: walletProvider!,
         account: account!.publicAddress,
         cfg,
+        pq: pqLaunch,
         params: {
           graduationTierBnb: tier,
           name: cName.trim(),
@@ -822,6 +829,7 @@ export const LaunchView: React.FC = () => {
                 ['list', zh ? '币列表' : 'Coins'],
                 ['create', zh ? '创建新币' : 'Create'],
                 ['holdings', zh ? '我的持仓' : 'My Positions'],
+                ['verify', zh ? 'PQ 验真' : 'PQ Verify'],
                 ['docs', zh ? '机制说明' : 'Mechanism'],
               ] as const
             ).map(([s, label]) => (
@@ -1232,6 +1240,48 @@ export const LaunchView: React.FC = () => {
                   ? `创建免费（只付 gas）。所选档位 ${tier} BNB 毕业，机制创建时定死不可改；创建者费 0.3% 认准发送地址，在「我的持仓」领取。`
                   : `Creation is free (gas only). This coin graduates at ${tier} BNB; the mechanism is fixed at creation. The 0.3% creator fee binds to the sender address and is claimed under My Positions.`}
               </p>
+              <div className="mt-4 border border-line p-4">
+                <label className="flex cursor-pointer items-start gap-3 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-4 w-4"
+                    checked={pqLaunch}
+                    onChange={(e) => {
+                      setPqLaunch(e.target.checked);
+                      if (e.target.checked)
+                        void loadOrCreatePqKey().then((k) => setPqKeyHash(k.keyHash)).catch(() => setPqKeyHash(''));
+                    }}
+                  />
+                  <span>
+                    <span className="font-semibold">{zh ? 'PQ 签名发行（ML-DSA-65 后量子签名认证）' : 'PQ-signed launch (ML-DSA-65 post-quantum signature)'}</span>
+                    <span className="mt-1 block text-muted">
+                      {zh
+                        ? '用你本地生成的抗量子密钥签发币参数，链上记录出处、防仿盘。只认证发行，不使代币抗量子。BSC 主网 Hooke 预编译预计 2027 年 1 月中下旬激活，激活前 PQ 创建会被合约拒绝，普通创建不受影响。丢 PQ 密钥 = 丢出处身份，不丢资金。'
+                        : 'Sign launch params with a locally generated post-quantum key; provenance is recorded on-chain against copycats. It certifies the launch only. Hooke precompile expected mid-to-late Jan 2027; before activation PQ creation reverts, plain creation is unaffected. Losing the PQ key loses provenance identity, not funds.'}
+                    </span>
+                    {pqLaunch && pqKeyHash && (
+                      <span className="mt-2 block break-all font-mono text-xs text-muted">
+                        keyHash: {pqKeyHash}
+                        <button
+                          type="button"
+                          className="ml-3 underline"
+                          onClick={() =>
+                            void loadOrCreatePqKey().then((k) => {
+                              const a = document.createElement('a');
+                              a.href = URL.createObjectURL(new Blob([pqKeyBackupJson(k)], { type: 'application/json' }));
+                              a.download = 'unnamed-pq-launch-key.json';
+                              a.click();
+                              URL.revokeObjectURL(a.href);
+                            })
+                          }
+                        >
+                          {zh ? '下载密钥备份' : 'Download key backup'}
+                        </button>
+                      </span>
+                    )}
+                  </span>
+                </label>
+              </div>
               <div className="mt-3">
                 <PrimaryBtn onClick={onCreate}>
                   {busy === 'create' ? '…' : zh ? `创建（${tier} BNB 档）` : `Create (${tier} BNB tier)`}
@@ -1403,6 +1453,55 @@ export const LaunchView: React.FC = () => {
                   })
                 )}
               </div>
+            </div>
+          )}
+
+          {section === 'verify' && (
+            <div className="mt-6 max-w-2xl">
+              <div className="font-mono text-sm font-semibold">{zh ? 'PQ 发行验真' : 'PQ launch verification'}</div>
+              <p className="mt-2 text-sm text-muted">
+                {zh
+                  ? '输入代币合约地址，查它是否经 ML-DSA-65 后量子签名认证发行、由哪把 PQ 密钥发出。认 CA + keyHash，同名不算数。'
+                  : 'Enter a token contract address to check whether it was launched with ML-DSA-65 post-quantum signature certification, and by which PQ key. Trust CA + keyHash, not the name.'}
+              </p>
+              <label className={labelCls}>{zh ? '代币合约地址' : 'Token contract address'}</label>
+              <input className={inputCls + ' font-mono text-sm'} value={verifyAddr} onChange={(e) => setVerifyAddr(e.target.value)} placeholder="0x…" />
+              <div className="mt-3">
+                <PrimaryBtn
+                  onClick={() => {
+                    setVerifyErr('');
+                    setVerifyRes(null);
+                    void verifyPqToken(verifyAddr.trim(), cfg)
+                      .then(setVerifyRes)
+                      .catch((e: unknown) => setVerifyErr(e instanceof Error ? e.message : String(e)));
+                  }}
+                >
+                  {zh ? '验真' : 'Verify'}
+                </PrimaryBtn>
+              </div>
+              {verifyErr && <p className="mt-3 text-sm" style={{ color: RED }}>{verifyErr}</p>}
+              {verifyRes && (
+                <div className="mt-4 border border-line p-4 text-sm">
+                  {verifyRes.pqLaunched ? (
+                    <div className="grid gap-2">
+                      <div className="font-semibold">
+                        ✓ {zh ? 'PQ 签名认证发行' : 'PQ-signed launch'}
+                        {verifyRes.official ? (zh ? ' · 官方 PQ 密钥' : ' · Official PQ key') : ''}
+                      </div>
+                      <div className="break-all font-mono text-xs">keyHash: {verifyRes.keyHash}</div>
+                      <div className="break-all font-mono text-xs">creator: {verifyRes.creator}</div>
+                      <div className="text-muted">
+                        {zh ? '发行时间' : 'Launched'}: {new Date(verifyRes.launchedAt * 1000).toLocaleString()}
+                      </div>
+                    </div>
+                  ) : (
+                    <div>{zh ? '该地址没有 PQ 发行记录（普通发行或非本台代币）。' : 'No PQ launch record for this address (plain launch or not from this launchpad).'}</div>
+                  )}
+                </div>
+              )}
+              <p className="mt-3 break-all font-mono text-xs text-muted">
+                PQLaunchAuthorizer: {PQ_AUTHORIZER_ADDRESS}
+              </p>
             </div>
           )}
 

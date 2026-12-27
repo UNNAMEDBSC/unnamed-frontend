@@ -11,13 +11,14 @@
  * warning in the UI — the sender address becomes public next to the
  * trade. Note secrets never leave this device either way.
  */
-import { BrowserProvider, Contract, Interface, ZeroAddress, getAddress, isAddress, keccak256 } from 'ethers';
+import { AbiCoder, BrowserProvider, Contract, Interface, ZeroAddress, getAddress, isAddress, keccak256 } from 'ethers';
 import { getRuntimeConfig, type ProtocolRuntimeConfig } from './config';
 import { getProvider } from './chain';
 import { loadArtifacts, releaseArtifactMemory } from './artifacts';
 import {
   flushVaultPersist,
   getOrCreateSalt,
+  shieldNoteChainId,
   loadShieldNotes,
   loadShieldPending,
   saveShieldNotes,
@@ -67,40 +68,60 @@ const V2_ROUTER_ABI = [
   'function WETH() view returns (address)',
 ] as const;
 
-/** Venue addresses per network (testnet values from
- *  flap-app/deployments.testnet.json; mainnet empty until deployed). */
-type Venue = { pancakeV2Router: string; wbnb: string; mockRouter: string };
-const VENUE_TESTNET: Venue = {
+/** Venue addresses per pool chain. BSC: PancakeSwap V2 fallback quote
+ *  (main routing is server-side via /v1/quote). X Layer: Uniswap V3
+ *  QuoterV2 + WOKB, quoted on-chain in the browser (no X Layer quote
+ *  API / relayer yet). */
+type Venue = {
+  pancakeV2Router: string;
+  wbnb: string;
+  mockRouter: string;
+  uniswapV3Quoter: string;
+};
+const VENUE_BSC_TESTNET: Venue = {
     pancakeV2Router: '0xD99D1c33F9fC3444f8101754aBC46c52416550D1',
     wbnb: '0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd',
     mockRouter: '0xf5E8d5b01c747a4029e9937E7aE4Bb79aC7d1fe2',
+    uniswapV3Quoter: '',
 };
-const VENUE_MAINNET: Venue = {
+const VENUE_BSC: Venue = {
     pancakeV2Router: '0x10ED43C718714eb63d5aA57B78B54704E256024E',
     wbnb: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c',
     mockRouter: '',
+    uniswapV3Quoter: '',
 };
-const VENUES: Record<string, Venue> =
-  import.meta.env.VITE_NETWORK === 'mainnet'
-    ? { mainnet: VENUE_MAINNET, testnet: VENUE_MAINNET }
-    : { testnet: VENUE_TESTNET, mainnet: VENUE_MAINNET };
+const VENUE_XLAYER: Venue = {
+    pancakeV2Router: '',
+    wbnb: '0xe538905cf8410324e03A5A23C1c177a474D59b2b', // WOKB
+    mockRouter: '',
+    uniswapV3Quoter: '0xd1b797d92d87b688193a2b976efc8d577d204343',
+};
+const VENUES: Record<number, Venue> = { 56: VENUE_BSC, 97: VENUE_BSC_TESTNET, 196: VENUE_XLAYER };
 
 export interface ShieldConfig {
+  chainId: number;
+  nativeSymbol: string;
   routerAddress: string;
   deployBlock: number;
   pancakeV2Router: string;
   wbnb: string;
   mockRouter: string;
+  uniswapV3Quoter: string;
+  relayerLive: boolean;
 }
 
 export function shieldConfig(cfg: ProtocolRuntimeConfig = getRuntimeConfig()): ShieldConfig {
   const net = cfg.network;
   if (!net.shieldRouterAddress)
     throw new Error(`ShieldRouter is not deployed on ${net.id} yet`);
-  const v = VENUES[net.id];
+  const v = VENUES[net.chainId];
+  if (!v) throw new Error(`No trading venue configured for chain ${net.chainId}`);
   return {
+    chainId: net.chainId,
+    nativeSymbol: net.nativeSymbol,
     routerAddress: net.shieldRouterAddress,
     deployBlock: net.shieldRouterDeployBlock,
+    relayerLive: net.relayerLive,
     ...v,
   };
 }
@@ -129,7 +150,7 @@ export async function fetchShieldState(
     c.maxDepositPerTx(),
   ]);
   const channels: ShieldPoolState['channels'] = {};
-  for (const id of [1, 2, 3, 4, 101]) {
+  for (const id of cfg.chainId === 196 ? [1, 2, 3, 4, 5] : [1, 2, 3, 4, 101]) {
     try {
       const [adapter, kind, enabled] = await c.channels(id);
       channels[id] = { adapter, kind: Number(kind), enabled: Boolean(enabled) };
@@ -146,39 +167,90 @@ export async function fetchShieldState(
   };
 }
 
+interface LeafCache { leaves: string[]; lastBlock: number }
+const leafCacheMem = new Map<string, LeafCache>();
+const leafCacheKey = (cfg: ProtocolRuntimeConfig, router: string) =>
+  `unnamed.leaves.v1.${cfg.chainId}.${router.toLowerCase()}`;
+function loadLeafCache(cfg: ProtocolRuntimeConfig, router: string): LeafCache | null {
+  const key = leafCacheKey(cfg, router);
+  const memHit = leafCacheMem.get(key);
+  if (memHit) return memHit;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LeafCache;
+      if (Array.isArray(parsed.leaves) && Number.isFinite(parsed.lastBlock)) {
+        leafCacheMem.set(key, parsed);
+        return parsed;
+      }
+    }
+  } catch { /* storage unavailable / corrupt: rescan */ }
+  const seed = cfg.network.leafSeed;
+  return seed ? { leaves: [...seed.leaves], lastBlock: seed.lastBlock } : null;
+}
+function saveLeafCache(cfg: ProtocolRuntimeConfig, router: string, cache: LeafCache): void {
+  leafCacheMem.set(leafCacheKey(cfg, router), cache);
+  try {
+    localStorage.setItem(leafCacheKey(cfg, router), JSON.stringify(cache));
+  } catch { /* quota/unavailable: memory cache still serves this session */ }
+}
+
 /** All note leaves in index order, scanned from Deposit + NoteMinted. */
 export async function fetchShieldLeaves(
   cfg: ProtocolRuntimeConfig = getRuntimeConfig()
 ): Promise<bigint[]> {
   const sc = shieldConfig(cfg);
-  // Public BSC RPCs cap eth_getLogs hard; the relayer maintains the
-  // leaf list (GET /relay/leaves). Root is still verified vs chain in
-  // freshTree, so a lying relayer cannot pass a wrong tree.
+  // Public RPCs cap eth_getLogs hard (X Layer: ~100 blocks); the BSC
+  // relayer maintains the leaf list (GET /relay/leaves). Root is
+  // still verified vs chain in freshTree, so a lying relayer cannot
+  // pass a wrong tree. The router address is identical on BSC and
+  // X Layer, so a relayer answer is only trusted for its own chain:
+  // chainId must match when present, and a chainId-less answer is
+  // only accepted on BSC (the legacy relayer).
   for (const base of cfg.relayerUrls) {
     try {
       const r = await fetch(base + '/relay/leaves');
       if (!r.ok) continue;
       const j = await r.json();
-      if (String(j.router).toLowerCase() === sc.routerAddress.toLowerCase() && Array.isArray(j.leaves))
+      const chainOk =
+        j.chainId != null ? Number(j.chainId) === cfg.chainId : cfg.chainId === 56 || cfg.chainId === 97;
+      if (chainOk && String(j.router).toLowerCase() === sc.routerAddress.toLowerCase() && Array.isArray(j.leaves))
         return j.leaves.map((x: string) => BigInt(x));
     } catch { /* fall through to RPC scan */ }
   }
+  // RPC scan, incremental from the cached/seeded leaf list so repeat
+  // syncs only cover new blocks (X Layer mints ~1 block/sec).
   const provider = getProvider(cfg);
   const iface = new Interface(SHIELD_ROUTER_ABI as unknown as string[]);
   const head = await provider.getBlockNumber();
+  const cached = loadLeafCache(cfg, sc.routerAddress);
   const byIndex = new Map<number, bigint>();
+  let from = sc.deployBlock;
+  if (cached && cached.lastBlock >= sc.deployBlock && cached.lastBlock <= head) {
+    cached.leaves.forEach((leaf, i) => byIndex.set(i, BigInt(leaf)));
+    from = cached.lastBlock + 1;
+  }
   const topics = [
     iface.getEvent('Deposit')!.topicHash,
     iface.getEvent('NoteMinted')!.topicHash,
   ];
-  const CHUNK = 200;
-  for (let from = sc.deployBlock; from <= head; from += CHUNK) {
-    const to = Math.min(head, from + CHUNK - 1);
-    const logs = await provider.getLogs({ address: sc.routerAddress, topics: [topics], fromBlock: from, toBlock: to });
-    for (const log of logs) {
-      const parsed = iface.parseLog(log);
-      if (!parsed) continue;
-      byIndex.set(Number(parsed.args.index), BigInt(parsed.args.commitment));
+  const CHUNK = cfg.chainId === 196 ? 100 : 200;
+  const ranges: [number, number][] = [];
+  for (let f = from; f <= head; f += CHUNK) ranges.push([f, Math.min(head, f + CHUNK - 1)]);
+  const CONCURRENCY = 8;
+  for (let i = 0; i < ranges.length; i += CONCURRENCY) {
+    const batch = ranges.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(([f, t]) =>
+        provider.getLogs({ address: sc.routerAddress, topics: [topics], fromBlock: f, toBlock: t })
+      )
+    );
+    for (const logs of results) {
+      for (const log of logs) {
+        const parsed = iface.parseLog(log);
+        if (!parsed) continue;
+        byIndex.set(Number(parsed.args.index), BigInt(parsed.args.commitment));
+      }
     }
   }
   const leaves: bigint[] = [];
@@ -187,6 +259,7 @@ export async function fetchShieldLeaves(
     if (leaf == null) throw new Error(`leaf scan gap at index ${i} — RPC syncing, retry`);
     leaves.push(leaf);
   }
+  saveLeafCache(cfg, sc.routerAddress, { leaves: leaves.map(String), lastBlock: head });
   return leaves;
 }
 
@@ -199,16 +272,20 @@ async function freshTree(cfg: ProtocolRuntimeConfig): Promise<ShieldMerkleTree> 
   const tree = new ShieldMerkleTree(leaves);
   if (tree.root() !== state.currentRoot)
     throw new Error('Local Merkle root does not match chain — data source out of sync, retry');
-  reconcileShieldIndices(leaves);
+  reconcileShieldIndices(leaves, cfg.chainId, shieldConfig(cfg).routerAddress);
   return tree;
 }
 
-/** Fill in tree indices for local notes by commitment match. */
-export function reconcileShieldIndices(leaves: bigint[]): void {
+/** Fill in tree indices for local notes by commitment match.
+ *  Scoped to one chain+pool: a BSC leaf list must never stamp
+ *  indices onto X Layer notes (same router address, different tree). */
+export function reconcileShieldIndices(leaves: bigint[], chainId = 56, routerAddress?: string): void {
   const idx = new Map(leaves.map((l, i) => [l.toString(), i]));
   const notes = loadShieldNotes();
   let changed = false;
   for (const n of notes) {
+    if (shieldNoteChainId(n) !== chainId) continue;
+    if (routerAddress && n.routerAddress !== routerAddress.toLowerCase()) continue;
     const i = idx.get(n.commitment);
     if (i != null && n.index !== i) {
       n.index = i;
@@ -273,7 +350,8 @@ async function quoteViaApi(
   const qs =
     `token=${token}&side=${args.isBuy ? 'buy' : 'sell'}` +
     `&amountInWei=${args.amountIn.toString()}` +
-    `&slippageBps=${Math.max(0, Math.min(5000, Math.round(args.slippageBps ?? 500)))}`;
+    `&slippageBps=${Math.max(0, Math.min(5000, Math.round(args.slippageBps ?? 500)))}` +
+    `&chainId=${cfg.chainId}`;
   for (const base of cfg.relayerUrls) {
     try {
       const ctrl = new AbortController();
@@ -283,8 +361,11 @@ async function quoteViaApi(
       }).finally(() => clearTimeout(timer));
       const j = await r.json().catch(() => null);
       if (!r.ok || !j) continue;
-      // Never trust a quote for another pool/token than asked.
+      // Never trust a quote for another pool/token than asked. Router
+      // address is identical on BSC/X Layer, so chainId must match
+      // too (a chainId-less answer is only trusted on BSC).
       if (String(j.router).toLowerCase() !== sc.routerAddress.toLowerCase()) continue;
+      if (j.chainId != null ? Number(j.chainId) !== cfg.chainId : cfg.chainId === 196) continue;
       if (String(j.token).toLowerCase() !== token.toLowerCase()) continue;
       const netOut = BigInt(j.estimatedOutWei);
       const feeWei = BigInt(j.serviceFeeWei);
@@ -315,6 +396,68 @@ async function quoteViaApi(
  * proof. Falls back to direct on-chain V2/mock quoting if the API
  * is unreachable, so plain BNB-paired tokens still trade offline.
  */
+const UNISWAP_V3_QUOTER_ABI = [
+  'function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,uint24 fee,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)',
+] as const;
+const UNISWAP_V3_FEE_TIERS = [100, 500, 3000, 10000] as const;
+
+/** X Layer quote: Uniswap V3 QuoterV2 across the four fee tiers,
+ *  WOKB-paired only (multi-hop is phase 2 — a token with no WOKB
+ *  pool honestly quotes as no-route). extraData binds the fee tier
+ *  into the proof routeHash, exactly as UniswapV3Adapter decodes. */
+async function quoteUniswapV3(
+  args: { token: string; isBuy: boolean; amountIn: bigint },
+  cfg: ProtocolRuntimeConfig
+): Promise<ShieldQuote> {
+  const sc = shieldConfig(cfg);
+  const provider = getProvider(cfg);
+  const state = await fetchShieldState(cfg);
+  if (!state.channels[1]?.enabled)
+    throw new Error('Uniswap V3 channel is not enabled on-chain yet');
+  const token = getAddress(args.token);
+  if (token.toLowerCase() === sc.wbnb.toLowerCase())
+    throw new Error('That is WOKB itself — deposit OKB instead of buying it');
+  const feeWei = args.isBuy ? (args.amountIn * 100n) / 10000n : 0n;
+  const swapIn = args.isBuy ? args.amountIn - feeWei : args.amountIn;
+  const quoter = new Contract(sc.uniswapV3Quoter, UNISWAP_V3_QUOTER_ABI as unknown as string[], provider);
+  const tokenIn = args.isBuy ? sc.wbnb : token;
+  const tokenOut = args.isBuy ? token : sc.wbnb;
+  let best: { feeTier: number; grossOut: bigint } | null = null;
+  const errors: string[] = [];
+  await Promise.all(
+    UNISWAP_V3_FEE_TIERS.map(async (feeTier) => {
+      try {
+        const r = await quoter.quoteExactInputSingle.staticCall({
+          tokenIn,
+          tokenOut,
+          amountIn: swapIn,
+          fee: feeTier,
+          sqrtPriceLimitX96: 0n,
+        });
+        const grossOut = BigInt(r[0]);
+        if (grossOut > 0n && (!best || grossOut > best.grossOut)) best = { feeTier, grossOut };
+      } catch (e) {
+        errors.push(`${feeTier}: ${(e as Error).message.slice(0, 60)}`);
+      }
+    })
+  );
+  if (!best)
+    throw new Error(
+      'No Uniswap V3 route for this token on X Layer (needs a WOKB pool with liquidity). ' +
+        'Multi-hop routing is not live yet.'
+    );
+  const { feeTier, grossOut } = best as { feeTier: number; grossOut: bigint };
+  const sellFee = args.isBuy ? 0n : (grossOut * 100n) / 10000n;
+  return {
+    channelId: 1,
+    channelLabel: `Uniswap V3 · ${(feeTier / 10000).toFixed(2)}% pool`,
+    grossOut,
+    netOut: args.isBuy ? grossOut : grossOut - sellFee,
+    feeWei: args.isBuy ? feeWei : sellFee,
+    extraData: AbiCoder.defaultAbiCoder().encode(['uint24'], [feeTier]),
+  };
+}
+
 export async function quoteShieldTrade(args: {
   token: string;
   isBuy: boolean;
@@ -323,6 +466,7 @@ export async function quoteShieldTrade(args: {
   cfg?: ProtocolRuntimeConfig;
 }): Promise<ShieldQuote> {
   const cfg = args.cfg ?? getRuntimeConfig();
+  if (cfg.chainId === 196) { const api = await quoteViaApi(args, cfg).catch(() => null); if (api) return api; return quoteUniswapV3(args, cfg); }
   const apiQuote = await quoteViaApi(args, cfg).catch(() => null);
   if (apiQuote) return apiQuote;
   const sc = shieldConfig(cfg);
@@ -431,13 +575,21 @@ async function submitShield(args: {
 }): Promise<SubmitResult> {
   const sc = shieldConfig(args.cfg);
   const relayerErrs: string[] = [];
+  if (!args.cfg.relayerUrls.length && !args.selfSubmitProvider)
+    throw new PlainError(
+      'relayer',
+      'relayer unavailable',
+      args.cfg.chainId === 196
+        ? 'X Layer relayer is not live yet — enable wallet self-submit (your wallet address will be public next to the trade)'
+        : 'no relayer configured'
+    );
   for (const base of args.cfg.relayerUrls) {
     try {
       args.onProgress?.('Submitting via relayer…');
       const res = await fetch(`${base}/relay/${args.kind}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ routerAddress: sc.routerAddress, ...args.payload }),
+        body: JSON.stringify({ routerAddress: sc.routerAddress, chainId: args.cfg.chainId, ...args.payload }),
       });
       const body = (await res.json().catch(() => ({}))) as { txHash?: string; error?: string };
       if (!res.ok || !body.txHash) throw new Error(body.error || `relayer HTTP ${res.status}`);
@@ -457,6 +609,11 @@ async function submitShield(args: {
     );
   args.onProgress?.('Submitting from your wallet…');
   const provider = new BrowserProvider(args.selfSubmitProvider as never);
+  const walletChainId = Number((await provider.getNetwork()).chainId);
+  if (walletChainId !== args.cfg.chainId)
+    throw new Error(
+      `Wallet is on chain ${walletChainId}; switch it to ${args.cfg.network.chainName} (${args.cfg.chainId}) first`
+    );
   const signer = await provider.getSigner();
   const contract = new Contract(sc.routerAddress, SHIELD_ROUTER_ABI as unknown as string[], signer);
   let tx: { hash: string; wait: () => Promise<unknown> };
@@ -500,13 +657,16 @@ async function receiptEvents(
 
 // ---- note selection / balances ----------------------------------------------
 
-export function shieldBalances(routerAddress: string): {
+export function shieldBalances(routerAddress: string, chainId = 56): {
   bnbWei: bigint;
   tokens: { token: string; symbol: string; decimals: number; amount: bigint }[];
   notes: ShieldNote[];
 } {
   const notes = loadShieldNotes().filter(
-    (n) => n.routerAddress === routerAddress.toLowerCase() && n.status === 'unspent'
+    (n) =>
+      shieldNoteChainId(n) === chainId &&
+      n.routerAddress === routerAddress.toLowerCase() &&
+      n.status === 'unspent'
   );
   let bnbWei = 0n;
   const byToken = new Map<string, { token: string; symbol: string; decimals: number; amount: bigint }>();
@@ -530,13 +690,15 @@ export function shieldBalances(routerAddress: string): {
 export function pickShieldNote(
   routerAddress: string,
   token: string | null,
-  amount: bigint
+  amount: bigint,
+  chainId = 56
 ): ShieldNote | null {
   const want = token ? token.toLowerCase() : null;
   return (
     loadShieldNotes()
       .filter(
         (n) =>
+          shieldNoteChainId(n) === chainId &&
           n.routerAddress === routerAddress.toLowerCase() &&
           n.status === 'unspent' &&
           n.index != null &&
@@ -563,8 +725,9 @@ export async function shieldDeposit(args: {
   // maxDepositPerTx == 0 means deposits are uncapped (any amount).
   if (state.maxDepositPerTx > 0n && args.amountWei > state.maxDepositPerTx)
     throw new Error('Amount exceeds the per-deposit cap');
-  const salt = getOrCreateSalt(args.account);
+  const salt = getOrCreateSalt(args.account, cfg.chainId);
   const note = makeDepositNote({
+    chainId: cfg.chainId,
     routerAddress: sc.routerAddress,
     depositor: args.account,
     amountWei: args.amountWei,
@@ -617,6 +780,11 @@ export async function shieldDeposit(args: {
   }
   args.onProgress?.('Confirm the deposit in your wallet…');
   const provider = new BrowserProvider(args.walletProvider as never);
+  const walletChainId = Number((await provider.getNetwork()).chainId);
+  if (walletChainId !== cfg.chainId)
+    throw new Error(
+      `Wallet is on chain ${walletChainId}; switch it to ${cfg.network.chainName} (${cfg.chainId}) first`
+    );
   const signer = await provider.getSigner();
   const contract = new Contract(sc.routerAddress, SHIELD_ROUTER_ABI as unknown as string[], signer);
   let tx: { hash: string; wait: () => Promise<unknown> };
@@ -674,12 +842,13 @@ export async function shieldTrade(args: {
   // Prefer one covering note; otherwise largest notes first.
   const want = args.isBuy ? null : token.toLowerCase();
   const available = loadShieldNotes().filter(
-    (n) => n.routerAddress === sc.routerAddress.toLowerCase() && n.status === 'unspent' &&
+    (n) => shieldNoteChainId(n) === cfg.chainId &&
+      n.routerAddress === sc.routerAddress.toLowerCase() && n.status === 'unspent' &&
       n.index != null && (n.token ?? null) === want && BigInt(n.amount) > 0n
   );
   const total = available.reduce((a, n) => a + BigInt(n.amount), 0n);
   if (total < args.amountIn)
-    throw new Error(args.isBuy ? '隐私 BNB 不足，先充值' : '该代币持仓不足');
+    throw new Error(args.isBuy ? `隐私 ${cfg.nativeSymbol} 不足，先充值` : '该代币持仓不足');
   const covering = available.filter((n) => BigInt(n.amount) >= args.amountIn)
     .sort((a, b) => (BigInt(a.amount) < BigInt(b.amount) ? -1 : 1))[0];
   const plan: { note: ShieldNote; amount: bigint }[] = [];
@@ -769,6 +938,7 @@ async function shieldTradeChunk(args: {
   const pending: ShieldPendingOp = {
     id: built.changeNote.id + '-op',
     kind: 'trade',
+    chainId: cfg.chainId,
     routerAddress: shieldConfig(cfg).routerAddress.toLowerCase(),
     createdAt: Date.now(),
     spentNoteId: note.id,
@@ -849,6 +1019,7 @@ export async function shieldWithdraw(args: {
   // Prefer one covering note; otherwise consume largest notes first.
   const want = token ? token.toLowerCase() : null;
   const available = loadShieldNotes().filter(n =>
+    shieldNoteChainId(n) === cfg.chainId &&
     n.routerAddress === sc.routerAddress.toLowerCase() && n.status === 'unspent' &&
     n.index != null && (n.token ?? null) === want && BigInt(n.amount) > 0n);
   const total = available.reduce((a,n)=>a+BigInt(n.amount),0n);
@@ -877,7 +1048,7 @@ export async function shieldWithdraw(args: {
       const built = buildWithdrawInput({ note, tree, recipient, amountW: amount });
       const pending: ShieldPendingOp = {
         id: note.id + '-wd-' + Date.now().toString(36) + '-' + i,
-        kind: 'withdraw', routerAddress: sc.routerAddress.toLowerCase(),
+        kind: 'withdraw', chainId: cfg.chainId, routerAddress: sc.routerAddress.toLowerCase(),
         createdAt: Date.now(), spentNoteId: note.id,
         changeNote: built.changeNote ?? note, outTemplate: null, txHash: null,
       };

@@ -61,7 +61,7 @@ export interface ShieldNote {
  *  secrets survive a crash; reconciled from chain leaves afterwards. */
 export interface ShieldPendingOp {
   id: string;
-  kind: 'trade' | 'withdraw';
+  kind: 'trade' | 'withdraw' | 'transfer';
   chainId?: number;
   routerAddress: string;
   createdAt: number;
@@ -418,6 +418,141 @@ export function buildWithdrawInput(args: {
     input,
     publicSignals: [root, nullifier, BigInt(recipient), amountW, changeCommitment, assetId],
     changeNote,
+  };
+}
+
+export interface BuiltTransfer {
+  input: Record<string, string | string[]>;
+  publicSignals: bigint[];
+  changeNote: ShieldNote | null;
+  /** User-entered transfer total; recipient gets gross - protocolFee. */
+  grossAmount: bigint;
+  /** Actual amount in the recipient note (claim code amount). */
+  outAmount: bigint;
+  /** 0.1% protocol fee = floor(gross / 1000), circuit-enforced. */
+  protocolFee: bigint;
+  /** Paid to the tx submitter (relayer, or self on wallet fallback). */
+  relayerFee: bigint;
+  /** Recipient note fields the sender must deliver off-chain (claim
+   *  code). ownerSecret is NOT here — it stays with the recipient,
+   *  who only shared ownerId. */
+  outClaim: {
+    amount: string;
+    blinding: string;
+    originSecret: string;
+    originBlinding: string;
+    origin: string;
+    commitment: string;
+    recipientOwnerId: string;
+  };
+}
+
+/** 0.1% protocol fee on a shielded transfer gross amount:
+ *  protocolFee = floor(gross / 1000); recipient receives the rest
+ *  (gross 1 BNB -> recipient 0.999, protocol 0.001). */
+export const transferProtocolFee = (grossAmount: bigint): bigint => grossAmount / 1000n;
+
+/** ZEC-style shielded transfer V2 (ShieldTransferV2 pool, BNB only):
+ *  spend one note, pay grossAmount in total — recipient note gets
+ *  grossAmount - protocolFee (0.1%, circuit-enforced), protocolFee
+ *  goes to the hardcoded protocol recipient, relayerFee to the tx
+ *  submitter, change back to sender:
+ *    inAmount = outAmount + change + relayerFee + protocolFee.
+ *  Sender/recipient hidden; public signals are root/nullifier/
+ *  commitments/relayerFee/protocolFee. NOTE: protocolFee is public,
+ *  so gross is derivable to within 999 wei — do not overclaim amount
+ *  hiding in UI copy. Port of
+ *  flap-app/scripts/shield-transfer-v2-lib.js buildTransferV2Input —
+ *  keep field-for-field in sync. */
+export function buildTransferInput(args: {
+  note: ShieldNote;
+  tree: ShieldMerkleTree;
+  recipientOwnerId: bigint;
+  /** Transfer total entered by the user (before the 0.1% fee). */
+  grossAmount: bigint;
+  /** Paid to whoever submits the tx; separate from protocol fee. */
+  relayerFee: bigint;
+}): BuiltTransfer {
+  const { note, tree, recipientOwnerId, grossAmount, relayerFee } = args;
+  const noteAmount = BigInt(note.amount);
+  const protocolFee = transferProtocolFee(grossAmount);
+  const outAmount = grossAmount - protocolFee;
+  if (outAmount <= 0n || relayerFee < 0n || grossAmount + relayerFee > noteAmount)
+    throw new Error('transfer amount out of range');
+  if (recipientOwnerId <= 0n || recipientOwnerId >= FIELD_R)
+    throw new Error('recipient shielded address invalid');
+  if (note.index == null) throw new Error('note has no tree index yet — sync first');
+  const changeAmount = noteAmount - grossAmount - relayerFee;
+  const oSecret = originSecretOf(note);
+  let changeNote: ShieldNote | null = null;
+  let changeCommitment = 0n;
+  let changeOwnerSecret = randomField();
+  let changeBlinding = randomField();
+  let changeOriginBlinding = randomField();
+  if (changeAmount > 0n) {
+    const change = freshNote({
+      base: note,
+      token: null,
+      amount: changeAmount,
+      oSecret,
+      source: 'shield-transfer-change',
+    });
+    changeNote = change.note;
+    changeCommitment = BigInt(change.note.commitment);
+    changeOwnerSecret = change.ownerSecret;
+    changeBlinding = change.blinding;
+    changeOriginBlinding = BigInt(change.note.originBlinding as string);
+  }
+  // Out note: fresh origin secret, recipient ownerId.
+  const outBlinding = randomField();
+  const outOriginSecret = randomField();
+  const outOriginBlinding = randomField();
+  const outOrigin = originCommit(outOriginSecret, outOriginBlinding);
+  const outCommitment = noteCommitment(0n, outAmount, recipientOwnerId, outBlinding, outOrigin);
+  const { pathElements, pathIndices, root } = tree.path(note.index);
+  const nullifier = nullifierHash(BigInt(note.ownerSecret), BigInt(note.commitment));
+  const input: Record<string, string | string[]> = {
+    root: s(root),
+    nullifierHash: s(nullifier),
+    outCommitment: s(outCommitment),
+    changeCommitment: s(changeCommitment),
+    relayerFee: s(relayerFee),
+    protocolFee: s(protocolFee),
+    ownerSecret: note.ownerSecret,
+    inAmount: note.amount,
+    inBlinding: note.blinding,
+    inOrigin: note.origin,
+    inOriginType: s(BigInt(note.originType)),
+    originSecretVal: s(oSecret),
+    originAux: note.originType === 0 ? note.originSalt : (note.originBlinding as string),
+    pathElements: pathElements.map(s),
+    pathIndices: pathIndices.map(s),
+    outAmount: s(outAmount),
+    outOwnerId: s(recipientOwnerId),
+    outBlinding: s(outBlinding),
+    outOriginSecret: s(outOriginSecret),
+    outOriginBlinding: s(outOriginBlinding),
+    changeOwnerId: s(ownerId(changeOwnerSecret)),
+    changeBlinding: s(changeBlinding),
+    changeOriginBlinding: s(changeOriginBlinding),
+  };
+  return {
+    input,
+    publicSignals: [root, nullifier, outCommitment, changeCommitment, relayerFee, protocolFee],
+    changeNote,
+    grossAmount,
+    outAmount,
+    protocolFee,
+    relayerFee,
+    outClaim: {
+      amount: outAmount.toString(),
+      blinding: outBlinding.toString(),
+      originSecret: outOriginSecret.toString(),
+      originBlinding: outOriginBlinding.toString(),
+      origin: outOrigin.toString(),
+      commitment: outCommitment.toString(),
+      recipientOwnerId: recipientOwnerId.toString(),
+    },
   };
 }
 

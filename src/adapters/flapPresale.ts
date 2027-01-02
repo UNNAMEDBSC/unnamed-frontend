@@ -57,7 +57,7 @@ import {
   toUtf8Bytes,
 } from 'ethers';
 import type { Eip1193Provider } from '@/types/protocol';
-import { DEFAULT_POOL_CHAIN_ID, getRuntimeConfig, type ProtocolRuntimeConfig } from '@/adapters/config';
+import { DEFAULT_POOL_CHAIN_ID, IS_MAINNET_BUILD, getRuntimeConfig, type ProtocolRuntimeConfig } from '@/adapters/config';
 import { getProvider } from '@/adapters/chain';
 import { PAIR_ASSETS, type PairAsset } from '@/adapters/flapPairAssets';
 import {
@@ -102,14 +102,15 @@ export const flapPrivacyWired = (): boolean =>
 /** flap Portal + Standard Token V3 impl (salt mining / CREATE2
  *  prediction). Mainnet values from the 2026-12-23 deployment list;
  *  testnet values from the verified testnet runs. */
-const PORTAL = {
-  mainnet: '0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0',
-  testnet: '0x5bEacaF7ABCbB3aB280e80D007FD31fcE26510e9',
-};
-const TOKEN_IMPL_V3 = {
-  mainnet: '0x88881b6f03090462a969eC7f48385744Eeb63333',
-  testnet: '0x8888b50ecf597d1c00d51d33a55161095a793333',
-};
+// Build-time gate: a mainnet bundle carries no testnet addresses.
+// Single build-time value each: a mainnet bundle carries neither the
+// dev-chain addresses nor their labels.
+const PORTAL = IS_MAINNET_BUILD
+  ? '0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0'
+  : '0x5bEacaF7ABCbB3aB280e80D007FD31fcE26510e9';
+const TOKEN_IMPL_V3 = IS_MAINNET_BUILD
+  ? '0x88881b6f03090462a969eC7f48385744Eeb63333'
+  : '0x8888b50ecf597d1c00d51d33a55161095a793333';
 
 /** Subscribe bounds (user decision 2026-12-23, enforced on-chain). */
 export const MIN_SUBSCRIBE_GROSS_WEI = 10n ** 16n; // 0.01 BNB gross
@@ -774,8 +775,9 @@ export function predictFlapToken(
   salt: string,
   cfg: ProtocolRuntimeConfig = getRuntimeConfig(DEFAULT_POOL_CHAIN_ID)
 ): string {
-  const impl = cfg.isTestnet ? TOKEN_IMPL_V3.testnet : TOKEN_IMPL_V3.mainnet;
-  const portal = cfg.isTestnet ? PORTAL.testnet : PORTAL.mainnet;
+  void cfg; // portal/impl are build-time constants (one network per build)
+  const impl = TOKEN_IMPL_V3;
+  const portal = PORTAL;
   const initCode =
     '0x3d602d80600a3d3981f3363d3d373d3d3d363d73' +
     impl.slice(2).toLowerCase() +

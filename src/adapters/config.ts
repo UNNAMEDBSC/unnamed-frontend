@@ -16,10 +16,11 @@
  * a mainnet build without mainnet addresses refuses to start.
  * Current deployment: BSC mainnet (ShieldRouter deployed 2026-12-20).
  *
- * Pool wiring: there is exactly ONE pool — the ShieldRouter
- * (NETWORKS.testnet.shieldRouterAddress). poolAddress is kept as an
- * alias of that same address so every deposit/withdraw entry point
- * (deposit page, Trade page, TG Bot) lands in the same pool.
+ * Pool wiring: one ShieldRouter pool per chain (BSC / X Layer,
+ * same contract address, different chains). Website (self-custodial)
+ * and TG Bot (custodial) share the BSC pool CONTRACT but have
+ * separate accounts/notes/balances by default — depositing on the
+ * website does not fund a TG account.
  * The retired launchpad pool is not referenced anywhere; do not
  * reintroduce it via env overrides.
  *
@@ -28,13 +29,16 @@
  * income. Buyback target is owner-configured; buckets are
  * owner-withdrawable.
  */
-export type NetworkId = 'testnet' | 'mainnet' | 'xlayer';
+export type NetworkId = 'devnet' | 'mainnet' | 'xlayer';
 /** Chains with a live privacy pool in this build. Mainnet build ships
  *  BSC (56) + X Layer (196) — two separate pools, notes never mix.
  *  Testnet build ships BSC testnet (97) only, so a testnet bundle can
  *  never point at the X Layer mainnet pool. */
 export type PoolChainId = 56 | 97 | 196;
-export const IS_MAINNET_BUILD = import.meta.env.VITE_NETWORK === 'mainnet';
+// Mainnet is the default build (live since 2026-12-20): a plain
+// `npm run build` must NEVER silently ship the testnet pool again
+// (2026-12-28 incident). Testnet requires explicit VITE_NETWORK=testnet.
+export const IS_MAINNET_BUILD = import.meta.env.VITE_NETWORK !== 'testnet';
 export const POOL_CHAINS: readonly PoolChainId[] = IS_MAINNET_BUILD ? [56, 196] : [97];
 export const DEFAULT_POOL_CHAIN_ID: PoolChainId = IS_MAINNET_BUILD ? 56 : 97;
 
@@ -59,7 +63,7 @@ export interface NetworkConfig {
   id: NetworkId;
   chainId: number;
   chainName: string;
-  isTestnet: boolean;
+  isDevChain: boolean;
   /** Native coin symbol shown in UI: tBNB on testnet, BNB on mainnet. */
   nativeSymbol: string;
   rpcUrl: string;
@@ -99,7 +103,7 @@ export interface NetworkConfig {
 export interface ProtocolRuntimeConfig {
   network: NetworkConfig;
   chainId: number;
-  isTestnet: boolean;
+  isDevChain: boolean;
   nativeSymbol: string;
   /** Primary read RPC (rpcUrls[0]); wallet add-chain uses this one. */
   rpcUrl: string;
@@ -132,6 +136,10 @@ export interface ProtocolRuntimeConfig {
     spendMultiZkeyUrl: string;
     withdrawMultiWasmUrl: string;
     withdrawMultiZkeyUrl: string;
+    transferWasmUrl: string;
+    transferZkeyUrl: string;
+    fixedWithdrawWasmUrl: string;
+    fixedWithdrawZkeyUrl: string;
   };
   explorerUrl: string;
 }
@@ -152,10 +160,10 @@ const TESTNET_SHIELD_ROUTER_DEPLOY_BLOCK = 149434765;
  * copy testnet addresses here.
  */
 const TESTNET: NetworkConfig = {
-    id: 'testnet',
+    id: 'devnet',
     chainId: 97,
     chainName: 'BNB Smart Chain Testnet',
-    isTestnet: true,
+    isDevChain: true,
     nativeSymbol: 'tBNB',
     rpcUrl: 'https://bsc-testnet-rpc.publicnode.com',
     // Official BNB Chain testnet endpoints (docs.bnbchain.org RPC list),
@@ -186,7 +194,7 @@ const MAINNET: NetworkConfig = {
     id: 'mainnet',
     chainId: 56,
     chainName: 'BNB Smart Chain',
-    isTestnet: false,
+    isDevChain: false,
     nativeSymbol: 'BNB',
     rpcUrl: 'https://bsc-dataseed.bnbchain.org',
     rpcFallbackUrls: [
@@ -219,7 +227,7 @@ const XLAYER: NetworkConfig = {
     id: 'xlayer',
     chainId: 196,
     chainName: 'X Layer',
-    isTestnet: false,
+    isDevChain: false,
     nativeSymbol: 'OKB',
     rpcUrl: 'https://rpc.xlayer.tech',
     rpcFallbackUrls: ['https://xlayerrpc.okx.com'],
@@ -259,8 +267,8 @@ export function networkForChain(chainId: number): NetworkConfig {
 // Only the build-time selected network ships: a mainnet bundle contains
 // no testnet addresses/symbols at all (and vice versa).
 export const NETWORKS: Record<NetworkId, NetworkConfig> = IS_MAINNET_BUILD
-  ? { mainnet: MAINNET, testnet: MAINNET, xlayer: XLAYER }
-  : { testnet: TESTNET, mainnet: MAINNET, xlayer: XLAYER };
+  ? { mainnet: MAINNET, devnet: MAINNET, xlayer: XLAYER }
+  : { devnet: TESTNET, mainnet: MAINNET, xlayer: XLAYER };
 /** Active pool (follows build network; never a cross-network fallback). */
 export const DEFAULT_SHIELD_ROUTER_ADDRESS = activeNetwork().shieldRouterAddress;
 export const DEFAULT_SHIELD_ROUTER_DEPLOY_BLOCK =
@@ -358,7 +366,7 @@ export function getRuntimeConfig(chainId?: number): ProtocolRuntimeConfig {
   return {
     network,
     chainId: network.chainId,
-    isTestnet: network.isTestnet,
+    isDevChain: network.isDevChain,
     nativeSymbol: network.nativeSymbol,
     rpcUrl: rpcUrls[0],
     rpcUrls,
@@ -386,6 +394,15 @@ export function getRuntimeConfig(chainId?: number): ProtocolRuntimeConfig {
       withdrawMultiWasmUrl: env.VITE_WITHDRAW_MULTI_WASM_URL || '/circuits/withdraw_multi.wasm',
       withdrawMultiZkeyUrl:
         env.VITE_WITHDRAW_MULTI_ZKEY_URL || '/circuits/withdraw_multi_groth16_final.zkey',
+      // ShieldTransferV2 circuit (0.1% protocol fee in-circuit).
+      // The V1 transfer.* artifacts are retired — never point back.
+      transferWasmUrl: env.VITE_TRANSFER_WASM_URL || '/circuits/transfer_v2.wasm',
+      transferZkeyUrl: env.VITE_TRANSFER_ZKEY_URL || '/circuits/transfer_v2_groth16_final.zkey',
+      // FixedDenomPool (Tornado-style 0.01/0.05/0.1/0.5/1 BNB) withdraw circuit.
+      fixedWithdrawWasmUrl:
+        env.VITE_FIXED_WITHDRAW_WASM_URL || '/circuits/fixed_withdraw.wasm',
+      fixedWithdrawZkeyUrl:
+        env.VITE_FIXED_WITHDRAW_ZKEY_URL || '/circuits/fixed_withdraw_groth16_final.zkey',
     },
     explorerUrl: network.explorerUrl,
   };
@@ -432,6 +449,10 @@ export interface AppConfig {
   /** Supported trading channels, main channel first. */
   channels: readonly string[];
 }
+
+/** official50 deep link: first 100 entrants trade at half fee in the
+ *  custodial TG bot (separate count from the referral first-100). */
+export const TG_OFFICIAL50_URL = 'https://t.me/unnamedbsc_bot?start=official50';
 
 export const APP_CONFIG: AppConfig = {
   tgBotUrl: (import.meta.env.VITE_TG_BOT_URL as string) || 'https://t.me/unnamedbsc_bot',

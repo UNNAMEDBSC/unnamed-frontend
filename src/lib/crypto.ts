@@ -12,9 +12,18 @@ export function fmtNum(
   opts?: { sign?: boolean }
 ): string {
   if (v == null || !isFinite(v)) return '—';
+  // Small non-zero values must never render as 0.00 / 0.0000: extend
+  // fraction digits until at least 2 significant digits show
+  // (0.0049 -> 0.0049, 0.000049 -> 0.000049), capped at 8.
+  let frac = digits;
+  const abs = Math.abs(v);
+  if (abs > 0 && abs < 1) {
+    const leadZeros = Math.max(0, Math.ceil(-Math.log10(abs)) - 1);
+    frac = Math.min(8, Math.max(digits, leadZeros + 2));
+  }
   const s = v.toLocaleString('en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
+    minimumFractionDigits: Math.min(digits, frac),
+    maximumFractionDigits: frac,
   });
   return opts?.sign && v > 0 ? '+' + s : s;
 }

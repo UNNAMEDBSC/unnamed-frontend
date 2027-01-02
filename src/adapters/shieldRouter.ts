@@ -12,7 +12,7 @@
  * trade. Note secrets never leave this device either way.
  */
 import { AbiCoder, BrowserProvider, Contract, Interface, ZeroAddress, getAddress, isAddress, keccak256 } from 'ethers';
-import { getRuntimeConfig, type ProtocolRuntimeConfig } from './config';
+import { IS_MAINNET_BUILD, getRuntimeConfig, type ProtocolRuntimeConfig } from './config';
 import { getProvider } from './chain';
 import { loadArtifacts, releaseArtifactMemory } from './artifacts';
 import {
@@ -96,7 +96,10 @@ const VENUE_XLAYER: Venue = {
     mockRouter: '',
     uniswapV3Quoter: '0xd1b797d92d87b688193a2b976efc8d577d204343',
 };
-const VENUES: Record<number, Venue> = { 56: VENUE_BSC, 97: VENUE_BSC_TESTNET, 196: VENUE_XLAYER };
+// Mainnet bundle must not carry testnet venue addresses (build-time gate).
+const VENUES: Record<number, Venue> = IS_MAINNET_BUILD
+  ? { 56: VENUE_BSC, 196: VENUE_XLAYER }
+  : { 97: VENUE_BSC_TESTNET, 56: VENUE_BSC, 196: VENUE_XLAYER };
 
 export interface ShieldConfig {
   chainId: number;
@@ -339,6 +342,9 @@ export interface ShieldQuote {
    *  path here; channels 1/3/101 use '0x'. Must pass through proof
    *  generation and submission unchanged. */
   extraData: string;
+  /** Estimated price impact % vs a 1%-size reference quote on the
+   *  same route; null/absent when it cannot be measured honestly. */
+  priceImpactPct?: number | null;
 }
 
 async function quoteViaApi(
@@ -458,7 +464,7 @@ async function quoteUniswapV3(
   };
 }
 
-export async function quoteShieldTrade(args: {
+async function quoteShieldTradeInner(args: {
   token: string;
   isBuy: boolean;
   amountIn: bigint; // buy: BNB wei spent from note; sell: token base units
@@ -480,7 +486,7 @@ export async function quoteShieldTrade(args: {
   if (state.channels[1]?.enabled && sc.pancakeV2Router)
     candidates.push({ id: 1, label: 'PancakeSwap V2', router: sc.pancakeV2Router });
   if (state.channels[101]?.enabled && sc.mockRouter)
-    candidates.push({ id: 101, label: cfg.isTestnet ? 'Testnet mock pool' : 'Mock pool', router: sc.mockRouter });
+    candidates.push({ id: 101, label: 'Mock pool', router: sc.mockRouter });
   if (!candidates.length) throw new Error('No trading channel is enabled on-chain yet');
   let best: ShieldQuote | null = null;
   let lastErr: Error | null = null;
@@ -511,6 +517,38 @@ export async function quoteShieldTrade(args: {
         (lastErr ? `Router said: ${lastErr.message.slice(0, 120)}` : '')
     );
   return best;
+}
+
+
+/** Quote with optional price-impact estimate. Impact is measured, not
+ *  invented: unit output at the requested size vs unit output of a
+ *  1%-size reference quote on the same channel. If the reference
+ *  quote fails or routes elsewhere, impact is null (UI says so). */
+export async function quoteShieldTrade(args: {
+  token: string;
+  isBuy: boolean;
+  amountIn: bigint;
+  slippageBps?: number;
+  cfg?: ProtocolRuntimeConfig;
+  withImpact?: boolean;
+}): Promise<ShieldQuote> {
+  const quote = await quoteShieldTradeInner(args);
+  if (!args.withImpact || args.amountIn <= 0n) return quote;
+  const refAmt = args.amountIn / 100n;
+  if (refAmt <= 0n) return { ...quote, priceImpactPct: null };
+  try {
+    const ref = await quoteShieldTradeInner({ ...args, amountIn: refAmt });
+    if (ref.channelId !== quote.channelId || ref.netOut <= 0n)
+      return { ...quote, priceImpactPct: null };
+    const unit = Number(quote.netOut) / Number(args.amountIn);
+    const refUnit = Number(ref.netOut) / Number(refAmt);
+    if (!Number.isFinite(unit) || !Number.isFinite(refUnit) || refUnit <= 0)
+      return { ...quote, priceImpactPct: null };
+    const impact = Math.max(0, (1 - unit / refUnit) * 100);
+    return { ...quote, priceImpactPct: impact };
+  } catch {
+    return { ...quote, priceImpactPct: null };
+  }
 }
 
 // ---- local proving ----------------------------------------------------------
@@ -575,7 +613,13 @@ async function submitShield(args: {
 }): Promise<SubmitResult> {
   const sc = shieldConfig(args.cfg);
   const relayerErrs: string[] = [];
-  if (!args.cfg.relayerUrls.length && !args.selfSubmitProvider)
+  // relayerLive is per-chain truth from config (X Layer: not live yet),
+  // not "a URL is configured" — quote URLs exist there for read-only
+  // pricing. A non-null selfSubmitProvider means the user explicitly
+  // chose wallet self-submit (or it is forced): never route that
+  // through the relayer behind their back.
+  const useRelayer = sc.relayerLive && !args.selfSubmitProvider;
+  if (!useRelayer && !args.selfSubmitProvider)
     throw new PlainError(
       'relayer',
       'relayer unavailable',
@@ -583,23 +627,43 @@ async function submitShield(args: {
         ? 'X Layer relayer is not live yet — enable wallet self-submit (your wallet address will be public next to the trade)'
         : 'no relayer configured'
     );
-  for (const base of args.cfg.relayerUrls) {
+  for (const base of useRelayer ? args.cfg.relayerUrls : []) {
+    let res: Response;
     try {
       args.onProgress?.('Submitting via relayer…');
-      const res = await fetch(`${base}/relay/${args.kind}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ routerAddress: sc.routerAddress, chainId: args.cfg.chainId, ...args.payload }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { txHash?: string; error?: string };
-      if (!res.ok || !body.txHash) throw new Error(body.error || `relayer HTTP ${res.status}`);
-      return { txHash: body.txHash, via: 'relayer' };
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 90_000);
+      try {
+        res = await fetch(`${base}/relay/${args.kind}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ routerAddress: sc.routerAddress, chainId: args.cfg.chainId, ...args.payload }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (e) {
-      // Keep every relayer's reason; the FIRST (main relayer) is the
-      // one shown — a broken fallback must never mask it again.
-      relayerErrs.push(`${base}: ${(e as Error).message}`);
-      console.error('[unnamed] relayer submit failed', base, e);
+      // Network drop / timeout AFTER the request left: the relayer may
+      // already have broadcast. Outcome unknown — do NOT try another
+      // relayer or wallet self-submit with the same proof.
+      console.error('[unnamed] relayer submit ambiguous', base, e);
+      throw new PlainError('unknown', 'relayer submit timeout — outcome unknown');
     }
+    const body = (await res.json().catch(() => ({}))) as {
+      txHash?: string;
+      error?: string;
+      code?: string;
+    };
+    if (res.ok && body.txHash) return { txHash: body.txHash, via: 'relayer' };
+    // 502/504 from a proxy can also mean "broadcast, response lost".
+    if (res.status === 502 || res.status === 504)
+      throw new PlainError('unknown', 'relayer submit ambiguous — outcome unknown');
+    // Deterministic rejection (bad proof / slippage / not ready):
+    // nothing broadcast, safe to try the next relayer. Keep every
+    // reason; the FIRST (main relayer) is the one shown.
+    relayerErrs.push(`${base}: ${body.error || `relayer HTTP ${res.status}`}`);
+    console.error('[unnamed] relayer submit rejected', base, res.status, body);
   }
   if (!args.selfSubmitProvider)
     throw new PlainError(
@@ -630,7 +694,17 @@ async function submitShield(args: {
     args.onProgress?.('钱包估算手续费失败，改用固定手续费上限重试，请在钱包确认…');
     tx = await args.callWallet(contract, { gasLimit: 3_000_000n });
   }
-  await tx.wait();
+  const receipt = (await tx.wait().catch(() => null)) as { status?: number } | null;
+  if (!receipt) {
+    const err = new PlainError('unknown', 'broadcast, receipt not confirmed in time');
+    (err as { txHash?: string }).txHash = tx.hash;
+    throw err;
+  }
+  if (receipt.status === 0) {
+    const err = new PlainError('mined-reverted', 'Transaction reverted on-chain');
+    (err as { txHash?: string }).txHash = tx.hash;
+    throw err;
+  }
   return { txHash: tx.hash, via: 'wallet' };
 }
 

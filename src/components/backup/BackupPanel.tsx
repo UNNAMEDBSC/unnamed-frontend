@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
+import { plainErrorMessage } from '@/lib/plainError';
 
 /**
  * Note-lock status + password-encrypted note backup export / restore.
@@ -14,7 +15,7 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
     exportEncryptedBackup,
     importEncryptedBackup,
     importTgCredential,
-    noteCount,
+    backupNoteCount,
     pushToast,
     vaultStatus,
     vaultWraps,
@@ -23,7 +24,7 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
     lockVault,
     addVaultUnlockMethod,
   } = useAppStore();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [vaultBusy, setVaultBusy] = useState(false);
@@ -50,7 +51,7 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
       pushToast(
         'error',
         kind === 'passkey' ? t.vaultLock.passkeyFailed : t.toasts.backupFailed,
-        (err as Error).message
+        plainErrorMessage(err, locale)
       );
     } finally {
       setVaultBusy(false);
@@ -62,9 +63,9 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
     setBusy(true);
     try {
       await exportEncryptedBackup(password);
-      pushToast('success', t.toasts.backupDownloaded, `${noteCount} ${t.header.notesUnit}`);
+      pushToast('success', t.toasts.backupDownloaded, `${backupNoteCount} ${t.header.notesUnit}`);
     } catch (err) {
-      pushToast('error', t.toasts.backupFailed, (err as Error).message);
+      pushToast('error', t.toasts.backupFailed, plainErrorMessage(err, locale));
     } finally {
       setBusy(false);
     }
@@ -76,7 +77,7 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
       const res = await importEncryptedBackup(file, password);
       pushToast('success', t.toasts.backupImported, `+${res.added} / ${res.total}`);
     } catch (err) {
-      pushToast('error', t.toasts.backupFailed, (err as Error).message);
+      pushToast('error', t.toasts.backupFailed, plainErrorMessage(err, locale));
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -95,7 +96,7 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
         `+${res.added} · ${bnb} BNB` + (res.tokenNotes ? ` · ${res.tokenNotes} token` : '')
       );
     } catch (err) {
-      pushToast('error', t.toasts.backupFailed, (err as Error).message);
+      pushToast('error', t.toasts.backupFailed, plainErrorMessage(err, locale));
     } finally {
       setBusy(false);
     }
@@ -171,6 +172,11 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
           className="w-full px-3.5 py-3 border border-line bg-surface text-sm text-ink focus:outline-none focus:border-accent"
         />
         <p className="mt-1.5 text-[12px] text-muted leading-relaxed">{t.walletModal.backupHint}</p>
+        <p className="mt-1.5 text-[12px] leading-relaxed">
+          {locale === 'zh'
+            ? '注意：这份加密备份包含全部链的隐私票据，但不包含抗量子（PQ）转账钥匙和 PQ 发射创建者钥匙——那两把钥匙要在抗量子转账页签 / 发射页单独导出保管。'
+            : 'Note: this encrypted backup covers shield notes on all chains, but NOT your post-quantum (PQ) transfer key or PQ launch creator key — export those separately from the PQ transfer tab / Launch page.'}
+        </p>
       </div>
       <div className={`grid ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'} gap-2.5`}>
         <button
@@ -180,7 +186,7 @@ export const BackupPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
           className="py-3 px-2 min-h-[44px] text-xs font-semibold tracking-[0.050em] uppercase leading-snug disabled:opacity-40"
           style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-ink)' }}
         >
-          {t.bridge.exportBackupBtn} [{noteCount}]
+          {t.bridge.exportBackupBtn} [{backupNoteCount}]
         </button>
         <button
           type="button"

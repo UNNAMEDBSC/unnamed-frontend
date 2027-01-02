@@ -198,7 +198,7 @@ export const LaunchChart: React.FC<{
       {candles !== null && candles.length > 0 && (
         <div ref={boxRef} className="mt-2 w-full" style={{ height: 320 }} />
       )}
-      <p className="mt-2 font-mono text-[11px] text-muted">
+      <p className="mt-2 font-mono text-[12px] text-muted">
         {zh
           ? '数据来自链上成交事件，约20秒刷新。'
           : 'From on-chain trade events, refreshes ~20s.'}{' '}

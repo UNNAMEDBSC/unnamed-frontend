@@ -1,7 +1,8 @@
 import React from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
-import { ChannelList, Eyebrow, GhostBtn, PageShell, PrimaryBtn, SectionTitle } from './shared';
+import { ChannelList, Eyebrow, GhostBtn, PageShell, SectionTitle } from './shared';
+import { TG_OFFICIAL50_URL } from '@/adapters/config';
 import { TradePanel } from './TradePanel';
 
 /** Private trading explainer: channels, one-trade flow, boundary, fees. */
@@ -23,9 +24,27 @@ export const TradeView: React.FC = () => {
     <PageShell>
       <Eyebrow>{tr.eyebrow}</Eyebrow>
       <h1 className="mt-3 text-3xl md:text-5xl font-bold tracking-[-0.02em] leading-tight">
-        {tr.title}
+        {L(tr.title)}
       </h1>
-      <p className="mt-4 text-base md:text-lg leading-relaxed text-ink/90 max-w-[760px]">{tr.lead}</p>
+      <p className="mt-4 text-base md:text-lg leading-relaxed text-ink/90 max-w-[760px]">{L(tr.lead)}</p>
+
+      <div className="mt-6 border-2 border-accent bg-surface p-5 md:p-6">
+        <h2 className="text-lg md:text-2xl font-bold tracking-[-0.01em] leading-tight">
+          {t.promo.tradeBannerTitle}
+        </h2>
+        <p className="mt-2 text-sm md:text-base leading-relaxed text-muted max-w-[760px]">
+          {t.promo.tradeBannerBody}
+        </p>
+        <a
+          href={TG_OFFICIAL50_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-4 inline-flex items-center px-5 py-3.5 min-h-[48px] text-xs font-semibold tracking-[0.050em] uppercase"
+          style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-ink)' }}
+        >
+          {t.promo.tradeBannerCta}
+        </a>
+      </div>
 
       <TradePanel />
 
@@ -34,8 +53,8 @@ export const TradeView: React.FC = () => {
         {isXlayer ? (
           <p className="mt-3 text-sm md:text-base leading-relaxed text-muted">
             {zh
-              ? 'X Layer 首期只走 Uniswap V3 的 WOKB 配对池（四档费率自动选最优）。没有 WOKB 池子的币暂时买不了，多跳路由二期再上——不假装全通。隐私发射也还没上 X Layer（BSC 专属）。'
-              : 'On X Layer, routing is Uniswap V3 WOKB pairs only for now (best of the four fee tiers, automatically). Tokens without a WOKB pool cannot be bought yet; multi-hop comes in phase 2. Privacy launch is BSC-only for now.'}
+              ? 'X Layer 路由自动选最优通道：ch1 Uniswap V3、ch2 Uniswap V2、ch5 Uniswap V4（只支持无 hook 池，带 hook 的池不支持）、ch7 flap、ch8 多跳路由。代币仍需在上述任一通道有路由才买得了。隐私发射还没上 X Layer（BSC 专属）。'
+              : 'On X Layer, routing automatically picks the best channel: ch1 Uniswap V3, ch2 Uniswap V2, ch5 Uniswap V4 (hookless pools only — hook pools are not supported), ch7 flap, ch8 multi-hop. A token still needs a route on one of those channels. Privacy launch is BSC-only for now.'}
           </p>
         ) : (
           <>
@@ -67,7 +86,7 @@ export const TradeView: React.FC = () => {
       <div className="mt-12">
         <SectionTitle num="03">{tr.boundaryTitle}</SectionTitle>
         <p className="mt-4 text-sm md:text-base leading-relaxed text-ink/90 max-w-[820px]">
-          {tr.boundaryBody}
+          {L(tr.boundaryBody)}
         </p>
       </div>
 
@@ -80,12 +99,22 @@ export const TradeView: React.FC = () => {
               : '1% per trade on the OKB side: 90% deploy wallet / 10% relayer / 0% burn. Deposits and withdrawals: free.'
             : tr.feeBody}
         </p>
-        <p className="mt-3 text-[12px] md:text-sm leading-relaxed text-muted">{t.product.feeNote}</p>
+        {!isXlayer && (
+          <p className="mt-3 text-[12px] md:text-sm leading-relaxed text-muted">{t.product.feeNote}</p>
+        )}
       </div>
 
       <div className="mt-10 flex flex-wrap gap-3">
-        <PrimaryBtn onClick={() => navigate('deposit')}>{tr.ctaDeposit}</PrimaryBtn>
-        <GhostBtn onClick={() => navigate('tg')}>{tr.ctaTg}</GhostBtn>
+        <a
+          href={TG_OFFICIAL50_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center px-5 py-3.5 min-h-[48px] text-xs font-semibold tracking-[0.050em] uppercase leading-snug"
+          style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-ink)' }}
+        >
+          {t.promo.tradeBannerCta}
+        </a>
+        <GhostBtn onClick={() => navigate('deposit')}>{tr.ctaDeposit}</GhostBtn>
       </div>
     </PageShell>
   );

@@ -42,6 +42,31 @@ interface Props {
   pushToast: (kind: 'success' | 'error', title: string, body?: string) => void;
 }
 
+const PERSIST_KEY = 'unnamed.crosschain.v1';
+interface PersistedCross {
+  chainKey: string;
+  direction: CrossDirection;
+  amount: string;
+  recipient: string | null;
+  quote: CrossQuote;
+  stage: Stage;
+  step2Amount: string;
+  savedAt: number;
+}
+function loadPersisted(): PersistedCross | null {
+  try {
+    const raw = localStorage.getItem(PERSIST_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as PersistedCross;
+    if (!v?.quote?.requestId || !v.chainKey || Date.now() - v.savedAt > 24 * 3600_000)
+      return null;
+    if (!CROSS_CHAINS.some((c) => c.key === v.chainKey)) return null;
+    return v;
+  } catch {
+    return null;
+  }
+}
+
 const fmt = (v: string, digits = 6) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return v;
@@ -55,20 +80,48 @@ const fmt = (v: string, digits = 6) => {
  *  signs with Phantom; Solana destination is a plain recipient. */
 export const CrosschainPanel: React.FC<Props> = (props) => {
   const { t } = props;
-  const [chain, setChain] = useState<CrossChainInfo>(CROSS_CHAINS[0]);
-  const [direction, setDirection] = useState<CrossDirection>('in');
+  const [restored] = useState<PersistedCross | null>(() => loadPersisted());
+  const [chain, setChain] = useState<CrossChainInfo>(
+    () => CROSS_CHAINS.find((c) => c.key === restored?.chainKey) ?? CROSS_CHAINS[0]
+  );
+  const [direction, setDirection] = useState<CrossDirection>(restored?.direction ?? 'in');
   const [solanaAccount, setSolanaAccount] = useState<string | null>(null);
-  const [amount, setAmount] = useState('0.01');
-  const [recipient, setRecipient] = useState<string | null>(null);
-  const [quote, setQuote] = useState<CrossQuote | null>(null);
+  const [amount, setAmount] = useState(restored?.amount ?? '0.01');
+  const [recipient, setRecipient] = useState<string | null>(restored?.recipient ?? null);
+  const [quote, setQuote] = useState<CrossQuote | null>(restored?.quote ?? null);
   // Preview quotes (no wallet connected) are display-only: their steps
   // belong to a placeholder address and must never be executed. After
   // connecting, the preview is dropped and a fresh quote is required.
   const [quoteIsPreview, setQuoteIsPreview] = useState(false);
-  const [stage, setStage] = useState<Stage>('idle');
+  const [stage, setStage] = useState<Stage>(() => {
+    if (!restored) return 'idle';
+    // Interrupted mid-flight stages map to a resumable state:
+    // bridge-leg stages resume polling by requestId; local step1/
+    // step2 (withdraw/deposit) land on step2ready with a warning.
+    if (restored.stage === 'waiting') return 'waiting';
+    if (restored.stage === 'step1')
+      return restored.direction === 'in' ? 'waiting' : 'step2ready';
+    if (restored.stage === 'step2')
+      return restored.direction === 'in' ? 'step2ready' : 'waiting';
+    return restored.stage === 'step2ready' ? 'step2ready' : 'idle';
+  });
   const [busy, setBusy] = useState(false);
-  const [statusText, setStatusText] = useState('');
-  const [step2Amount, setStep2Amount] = useState('');
+  const [statusText, setStatusText] = useState(() =>
+    restored
+      ? restored.stage === 'step1' && restored.direction === 'out'
+        ? props.locale === 'zh'
+          ? '已恢复上次跨链进度：提现那一步可能已上链。先确认公开 BNB 余额到账，再点第二步（第二步只走桥，不会重复提现）。'
+          : 'Restored your last cross-chain progress: the withdrawal step may already have landed. Confirm the public BNB arrived, then run step 2 (bridge only — it never withdraws again).'
+        : restored.stage === 'step2' && restored.direction === 'in'
+          ? props.locale === 'zh'
+            ? '已恢复上次跨链进度：存款那一步可能已上链。先确认隐私余额是否已增加，确认没存进去再点第二步，避免重复存款。'
+            : 'Restored your last cross-chain progress: the deposit step may already have landed. Check whether your shielded balance already increased before running step 2, to avoid depositing twice.'
+          : props.locale === 'zh'
+            ? '已恢复上次跨链进度，正在按 requestId 查询桥状态…'
+            : 'Restored your last cross-chain progress; checking bridge status by requestId…'
+      : ''
+  );
+  const [step2Amount, setStep2Amount] = useState(restored?.step2Amount ?? '');
   const [selfSubmit, setSelfSubmit] = useState(false);
   const [, setTick] = useState(0);
   const alive = useRef(true);
@@ -102,6 +155,69 @@ export const CrosschainPanel: React.FC<Props> = (props) => {
       setStage('idle');
     }
   }, [props.account, solanaAccount, quoteIsPreview]);
+
+  // Persist mid-flight state so a refresh/close can resume; clear it
+  // once done/refunded. Preview/quoted-only state is not saved.
+  useEffect(() => {
+    try {
+      if (quote && !quoteIsPreview && ['step1', 'waiting', 'step2ready', 'step2'].includes(stage)) {
+        const v: PersistedCross = {
+          chainKey: chain.key,
+          direction,
+          amount,
+          recipient,
+          quote,
+          stage,
+          step2Amount,
+          savedAt: Date.now(),
+        };
+        localStorage.setItem(PERSIST_KEY, JSON.stringify(v));
+      } else if (stage === 'done' || stage === 'refunded' || stage === 'idle') {
+        localStorage.removeItem(PERSIST_KEY);
+      }
+    } catch { /* storage unavailable */ }
+  }, [quote, quoteIsPreview, stage, chain, direction, amount, recipient, step2Amount]);
+
+  // Resume bridge polling after a restore into 'waiting'.
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (!restored || stage !== 'waiting' || !quote || resumedRef.current) return;
+    resumedRef.current = true;
+    void (async () => {
+      const final = await pollCrossStatus(quote.requestId, (st) => {
+        if (alive.current) setStatusText(`${t.crossWaiting} (${st}) · ${quote.requestId}`);
+      });
+      if (!alive.current) return;
+      if (final === 'refund') {
+        setStage('refunded');
+        setStatusText(t.crossRefunded);
+      } else if (final === 'success') {
+        if (direction === 'in') {
+          const out = Number(quote.amountOut);
+          setStep2Amount((cur) => cur || String(Math.max(out - 0.0005, 0).toFixed(6)));
+          setStage('step2ready');
+          setStatusText('');
+        } else {
+          setStage('done');
+          setStatusText(t.crossDone);
+        }
+      } else {
+        setStatusText(
+          props.locale === 'zh'
+            ? `桥状态仍未知（${final}），requestId ${quote.requestId}。不要重复发起同一笔，稍后刷新本页会继续查询。`
+            : `Bridge status still unknown (${final}), requestId ${quote.requestId}. Do not start the same transfer again; refreshing this page resumes the check.`
+        );
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restored, stage, quote]);
+
+  const abandonSaved = () => {
+    try { localStorage.removeItem(PERSIST_KEY); } catch { /* ignore */ }
+    setQuote(null);
+    setStage('idle');
+    setStatusText('');
+  };
 
   const reset = (dir: CrossDirection, ch: CrossChainInfo = chain) => {
     setDirection(dir);
@@ -453,6 +569,18 @@ export const CrosschainPanel: React.FC<Props> = (props) => {
       {statusText && (
         <div className="border border-accent bg-recessed p-3.5 text-xs leading-relaxed">
           {statusText}
+          {(stage === 'waiting' || stage === 'step2ready') && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={abandonSaved}
+              className="block mt-2 underline underline-offset-4 font-semibold min-h-[44px]"
+            >
+              {props.locale === 'zh'
+                ? '放弃恢复（只清本地记录，不影响已上链的桥）'
+                : 'Abandon restore (clears local record only; on-chain bridge unaffected)'}
+            </button>
+          )}
         </div>
       )}
 

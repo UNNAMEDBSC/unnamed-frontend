@@ -2,16 +2,25 @@ import React from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import type { RouteView, ThemeId } from '@/types/protocol';
-import { APP_CONFIG, networkForChain } from '@/adapters/config';
+import { APP_CONFIG, networkForChain, TG_OFFICIAL50_URL } from '@/adapters/config';
+import { fmtNum } from '@/lib/crypto';
 
-const NAV_ITEMS: { id: RouteView; num: string }[] = [
+// One promoted path: TG bot private buying (official50, first 100 half
+// fee) is the primary nav entry; website trading is second. Advanced
+// routes (launch / quantum / tg guide / burn / compare) sit one level
+// down in the More menu — every route is retained.
+const PRIMARY_ITEMS: { id: Exclude<RouteView, 'notfound'>; num: string }[] = [
   { id: 'product', num: '01' },
-  { id: 'trade', num: '02' },
-  { id: 'launch', num: '03' },
-  { id: 'quantum', num: '04' },
-  { id: 'deposit', num: '05' },
-  { id: 'tg', num: '06' },
-  { id: 'docs', num: '07' },
+  { id: 'trade', num: '03' },
+  { id: 'deposit', num: '04' },
+  { id: 'docs', num: '05' },
+];
+const MORE_ITEMS: { id: Exclude<RouteView, 'notfound'> }[] = [
+  { id: 'launch' },
+  { id: 'quantum' },
+  { id: 'tg' },
+  { id: 'burn' },
+  { id: 'compare' },
 ];
 
 const THEME_IDS: ThemeId[] = ['dossier', 'instrument', 'darkroom'];
@@ -36,6 +45,24 @@ export const TopHeader: React.FC = () => {
   const NET = networkForChain(chainId);
   const { t, locale, toggleLocale } = useI18n();
   const shieldedUnit = chainId === 196 ? t.header.shieldedOkbUnit : t.header.shieldedBnbUnit;
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  const moreRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
+  const moreActive = MORE_ITEMS.some((i) => i.id === route);
 
   const subtitle =
     theme === 'dossier'
@@ -48,19 +75,19 @@ export const TopHeader: React.FC = () => {
     ? t.header.offline
     : chainId === 196
       ? 'X LAYER MAINNET'
-      : NET.isTestnet
-        ? t.header.networkTestnet
+      : NET.isDevChain
+        ? t.header.networkLabel
         : 'BSC MAINNET';
 
   return (
     <header className="w-full border-b border-line bg-bg sticky top-0 z-40">
-      {NET.isTestnet && (
+      {NET.isDevChain && (
         <div
           className="w-full text-center px-3 py-1.5 text-[12px] md:text-[12px] font-mono font-semibold tracking-[0.040em]"
           style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
           role="alert"
         >
-          {t.header.testnetBanner}
+          {t.header.networkBanner}
         </div>
       )}
       <div className="w-full max-w-[1920px] mx-auto flex flex-col xl:flex-row xl:items-stretch">
@@ -101,7 +128,7 @@ export const TopHeader: React.FC = () => {
               <>
                 <span className="text-[12px] font-mono font-semibold tnum">
                   {vaultStatus === 'unlocked'
-                    ? `${shieldedBnbBalance.toFixed(2)} ${t.header.shieldedBnbUnit}`
+                    ? `${fmtNum(shieldedBnbBalance, 2)} ${shieldedUnit}`
                     : t.header.vaultLocked}
                 </span>
                 <span className="hidden min-[420px]:flex text-[12px] font-mono text-muted items-center justify-end gap-1">
@@ -120,58 +147,61 @@ export const TopHeader: React.FC = () => {
           </button>
         </div>
 
-        {/* Desktop Primary Navigation */}
-        <nav className="hidden xl:flex items-stretch border-r border-line flex-1 min-w-0 overflow-hidden">
-          {NAV_ITEMS.map((item) => {
-            const active = route === item.id;
-            // English full labels (PRIVATE TRADING / QUANTUM ACCOUNT) are too
-            // wide for six cells next to the controls bar; desktop nav uses
-            // the one-word short labels, full name stays in title/page heads.
-            // Chinese labels are already short, keep them full.
-            const label =
-              locale === 'en'
-                ? t.nav[`${item.id}Short` as keyof typeof t.nav]
-                : t.nav[item.id];
-            return (
-              <button
-                key={item.id}
-                type="button"
-                title={t.nav[item.id]}
-                onClick={() => navigate(item.id)}
-                className="flex-1 min-w-0 px-2.5 2xl:px-4 py-3 border-r last:border-r-0 border-line/40 flex flex-col justify-center text-left transition-colors relative overflow-hidden"
-                style={{
-                  backgroundColor:
-                    active && theme === 'dossier'
-                      ? 'var(--bg-inverse)'
-                      : active && theme === 'instrument'
-                      ? 'var(--bg-recessed)'
-                      : 'transparent',
-                  color:
-                    active && theme === 'dossier'
-                      ? 'var(--text-inverse)'
-                      : active
-                      ? 'var(--text-primary)'
-                      : 'var(--text-muted)',
-                }}
-              >
-                <span className="text-[12px] font-mono tracking-widest opacity-65">
-                  {theme === 'instrument' && active ? `[${item.num}]` : item.num}
-                </span>
-                <span className="text-[11px] 2xl:text-xs font-mono font-semibold tracking-normal mt-0.5 leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
-                  {label}
-                </span>
-                {active && theme !== 'dossier' && (
-                  <span
-                    className="absolute bottom-0 left-0 right-0 h-[2px]"
-                    style={{
-                      backgroundColor:
-                        theme === 'instrument' ? 'var(--text-primary)' : 'var(--accent)',
-                    }}
-                  />
-                )}
-              </button>
-            );
-          })}
+        {/* Desktop Primary Navigation: TG bot first, website trade second, advanced in More */}
+        <nav className="hidden xl:flex items-stretch border-r border-line flex-1 min-w-0">
+          {PRIMARY_ITEMS.slice(0, 1).map((item) => (
+            <NavCell key={item.id} num={item.num} label={locale === 'en' ? t.nav[`${item.id}Short` as keyof typeof t.nav] : t.nav[item.id]} title={t.nav[item.id]} active={route === item.id} theme={theme} onClick={() => navigate(item.id)} />
+          ))}
+          <a
+            href={TG_OFFICIAL50_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={t.promo.title}
+            className="flex-1 min-w-0 px-2.5 2xl:px-4 py-3 border-r border-line/40 flex flex-col justify-center text-left transition-colors relative overflow-hidden"
+            style={{ backgroundColor: 'var(--cta-bg)', color: 'var(--cta-ink)' }}
+          >
+            <span className="text-[12px] font-mono tracking-widest opacity-75">02</span>
+            <span className="text-[12px] 2xl:text-xs font-mono font-bold tracking-normal mt-0.5 leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
+              {t.nav.tgHalf}
+            </span>
+          </a>
+          {PRIMARY_ITEMS.slice(1).map((item) => (
+            <NavCell key={item.id} num={item.num} label={locale === 'en' ? t.nav[`${item.id}Short` as keyof typeof t.nav] : t.nav[item.id]} title={t.nav[item.id]} active={route === item.id} theme={theme} onClick={() => navigate(item.id)} />
+          ))}
+          <div ref={moreRef} className="relative flex-1 min-w-0 flex">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((v) => !v)}
+              className="flex-1 min-w-0 px-2.5 2xl:px-4 py-3 flex flex-col justify-center text-left transition-colors relative overflow-hidden"
+              style={{
+                backgroundColor: moreActive && theme === 'dossier' ? 'var(--bg-inverse)' : 'transparent',
+                color: moreActive && theme === 'dossier' ? 'var(--text-inverse)' : moreActive ? 'var(--text-primary)' : 'var(--text-muted)',
+              }}
+            >
+              <span className="text-[12px] font-mono tracking-widest opacity-65">++</span>
+              <span className="text-[12px] 2xl:text-xs font-mono font-semibold tracking-normal mt-0.5 leading-tight whitespace-nowrap">
+                {t.nav.more} {moreOpen ? '▴' : '▾'}
+              </span>
+            </button>
+            {moreOpen && (
+              <div role="menu" className="absolute top-full right-0 z-50 min-w-[240px] border border-line bg-bg shadow-lg">
+                {MORE_ITEMS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setMoreOpen(false); navigate(item.id); }}
+                    className="block w-full px-4 py-3 min-h-[48px] text-left text-sm font-semibold border-b last:border-b-0 border-line/40 hover:bg-surface transition-colors"
+                    style={{ color: route === item.id ? 'var(--accent)' : 'var(--text-primary)' }}
+                  >
+                    {t.nav[item.id]}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </nav>
 
         {/* Controls Bar: Telemetry + 3-State Theme Switch + EN/中 + Desktop Account */}
@@ -305,7 +335,7 @@ export const TopHeader: React.FC = () => {
             {account?.isReady ? (
               <>
                 <span className="text-xs font-mono font-semibold tnum">
-                  {shieldedBnbBalance.toFixed(2)} {shieldedUnit}
+                  {fmtNum(shieldedBnbBalance, 2)} {shieldedUnit}
                 </span>
                 <span className="text-[12px] font-mono tracking-[0.040em] text-muted flex items-center justify-end gap-1.5 mt-0.5">
                   <span
@@ -326,3 +356,46 @@ export const TopHeader: React.FC = () => {
     </header>
   );
 };
+
+const NavCell: React.FC<{
+  num: string;
+  label: string;
+  title: string;
+  active: boolean;
+  theme: ThemeId;
+  onClick: () => void;
+}> = ({ num, label, title, active, theme, onClick }) => (
+  <button
+    type="button"
+    title={title}
+    onClick={onClick}
+    className="flex-1 min-w-0 px-2.5 2xl:px-4 py-3 border-r border-line/40 flex flex-col justify-center text-left transition-colors relative overflow-hidden"
+    style={{
+      backgroundColor:
+        active && theme === 'dossier'
+          ? 'var(--bg-inverse)'
+          : active && theme === 'instrument'
+            ? 'var(--bg-recessed)'
+            : 'transparent',
+      color:
+        active && theme === 'dossier'
+          ? 'var(--text-inverse)'
+          : active
+            ? 'var(--text-primary)'
+            : 'var(--text-muted)',
+    }}
+  >
+    <span className="text-[12px] font-mono tracking-widest opacity-65">
+      {theme === 'instrument' && active ? `[${num}]` : num}
+    </span>
+    <span className="text-[12px] 2xl:text-xs font-mono font-semibold tracking-normal mt-0.5 leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
+      {label}
+    </span>
+    {active && theme !== 'dossier' && (
+      <span
+        className="absolute bottom-0 left-0 right-0 h-[2px]"
+        style={{ backgroundColor: theme === 'instrument' ? 'var(--text-primary)' : 'var(--accent)' }}
+      />
+    )}
+  </button>
+);

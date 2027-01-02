@@ -556,4 +556,84 @@ export function buildTransferInput(args: {
   };
 }
 
+export interface BuiltFixedWithdraw {
+  input: Record<string, string | string[]>;
+  publicSignals: bigint[];
+  denomination: bigint;
+  protocolFee: bigint;
+  relayerFee: bigint;
+  recipientAmount: bigint;
+}
+
+/** Fixed denominations of the Tornado-style FixedDenomPool (wei). */
+export const FIXED_DENOMINATIONS: readonly bigint[] = [
+  10_000_000_000_000_000n, // 0.01 BNB
+  50_000_000_000_000_000n, // 0.05 BNB
+  100_000_000_000_000_000n, // 0.1 BNB
+  500_000_000_000_000_000n, // 0.5 BNB
+  1_000_000_000_000_000_000n, // 1 BNB
+];
+export const isFixedDenomination = (x: bigint): boolean =>
+  FIXED_DENOMINATIONS.includes(x);
+/** Mandatory 0.1% protocol fee = floor(denomination / 1000),
+ *  enforced in the fixed_withdraw circuit and the pool contract. */
+export const fixedProtocolFee = (denomination: bigint): bigint =>
+  denomination / 1000n;
+
+/** fixed_withdraw circuit input: spend one whole fixed-denomination
+ *  deposit note (originType 0, same note format as ShieldTransferV2
+ *  deposits), no change note. Public signals:
+ *  [root, nullifierHash, recipient, denomination, relayerFee,
+ *  protocolFee]. Recipient receives denomination - protocolFee -
+ *  relayerFee; both fees are proof-bound so the submitter cannot
+ *  redirect the payout or raise its fee. Port of
+ *  flap-app/scripts/fixed-denom-lib.js buildFixedWithdrawInput —
+ *  keep field-for-field in sync. */
+export function buildFixedWithdrawInput(args: {
+  note: ShieldNote;
+  tree: ShieldMerkleTree;
+  recipient: string;
+  relayerFee: bigint;
+}): BuiltFixedWithdraw {
+  const { note, tree, recipient, relayerFee } = args;
+  const denomination = BigInt(note.amount);
+  if (!isFixedDenomination(denomination))
+    throw new Error('note amount is not a fixed denomination (0.01 / 0.05 / 0.1 / 0.5 / 1 BNB)');
+  if (note.token) throw new Error('fixed-denomination pool notes are BNB only');
+  if (note.index == null) throw new Error('note has no tree index yet — sync first');
+  const protocolFee = fixedProtocolFee(denomination);
+  if (relayerFee < 0n || relayerFee + protocolFee >= denomination)
+    throw new Error('relayerFee out of range');
+  const recipientBig = BigInt(recipient);
+  if (recipientBig === 0n) throw new Error('zero recipient');
+  const oSecret = originSecretOf(note);
+  const { pathElements, pathIndices, root } = tree.path(note.index);
+  const nullifier = nullifierHash(BigInt(note.ownerSecret), BigInt(note.commitment));
+  const input: Record<string, string | string[]> = {
+    root: s(root),
+    nullifierHash: s(nullifier),
+    recipient: s(recipientBig),
+    denomination: s(denomination),
+    relayerFee: s(relayerFee),
+    protocolFee: s(protocolFee),
+    ownerSecret: note.ownerSecret,
+    inAmount: note.amount,
+    inBlinding: note.blinding,
+    inOrigin: note.origin,
+    inOriginType: s(BigInt(note.originType)),
+    originSecretVal: s(oSecret),
+    originAux: note.originType === 0 ? note.originSalt : (note.originBlinding as string),
+    pathElements: pathElements.map(s),
+    pathIndices: pathIndices.map(s),
+  };
+  return {
+    input,
+    publicSignals: [root, nullifier, recipientBig, denomination, relayerFee, protocolFee],
+    denomination,
+    protocolFee,
+    relayerFee,
+    recipientAmount: denomination - protocolFee - relayerFee,
+  };
+}
+
 export { FIELD_R };

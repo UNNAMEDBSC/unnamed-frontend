@@ -3,6 +3,7 @@ import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import { passkeyPrfMaybeSupported } from '@/adapters/notes';
 import { networkForChain } from '@/adapters/config';
+import { plainErrorMessage } from '@/lib/plainError';
 
 /**
  * Note-lock gate: first-time setup (Passkey PRF preferred, password
@@ -23,7 +24,7 @@ export const VaultGate: React.FC = () => {
     chainId,
   } = useAppStore();
   const NET = networkForChain(chainId);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
@@ -62,7 +63,7 @@ export const VaultGate: React.FC = () => {
     try {
       await fn();
     } catch (err) {
-      setError((err as Error).message);
+      setError(plainErrorMessage(err, locale));
     } finally {
       setBusy(false);
     }
@@ -86,7 +87,8 @@ export const VaultGate: React.FC = () => {
         }
       } catch (err) {
         // PRF unsupported / cancelled: keep the password path front and center.
-        throw new Error(`${t.vaultLock.passkeyFailed} (${(err as Error).message})`);
+        console.error('[unnamed] passkey failed:', err);
+        throw new Error(t.vaultLock.passkeyFailed);
       }
     });
 
@@ -111,7 +113,7 @@ export const VaultGate: React.FC = () => {
       <div className="w-full max-w-[520px] max-h-[92dvh] overflow-y-auto border border-line bg-bg font-mono">
         <div className="px-4 sm:px-6 py-4 border-b border-line bg-surface">
           <div className="text-[12px] tracking-[0.070em] text-muted uppercase">
-            UNNAMED // {NET.isTestnet ? 'BSC TESTNET' : NET.chainName.toUpperCase()} {NET.chainId}
+            UNNAMED // {NET.chainName.toUpperCase()} {NET.chainId}
           </div>
           <h2 className="text-sm sm:text-base font-semibold tracking-[0.030em] mt-1">{title}</h2>
         </div>

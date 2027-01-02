@@ -3,7 +3,9 @@ import { ONBOARDING_STORAGE_KEY, useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 
 /**
- * First-visit 3-step guide: connect wallet -> deposit BNB -> trade in Telegram.
+ * First-visit 3-step guide: connect wallet -> deposit -> trade on
+ * this website (self-custodial) or in Telegram (custodial, separate
+ * balance).
  * Skippable, persisted once finished/skipped, reopenable from the header
  * GUIDE button and the wallet panel. Steps auto-advance when the underlying
  * state is already done (wallet connected / shielded balance present).

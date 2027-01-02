@@ -17,6 +17,9 @@ import {
   type TokenInfo,
 } from '@/adapters/shieldRouter';
 import { GhostBtn, PrimaryBtn } from './shared';
+import { plainErrorMessage } from '@/lib/plainError';
+import { parseSlippageBps, slippageHint } from '@/lib/slippage';
+import { useRef } from 'react';
 
 const inputCls =
   'w-full bg-recessed border border-line px-3 py-3 text-base min-h-[48px] outline-none focus:border-accent';
@@ -33,7 +36,8 @@ function fmt(amount: bigint, decimals: number, maxFrac = 6): string {
  * Website trading panel: deposit BNB (free) -> paste token, quote/route
  * -> private buy/sell (local proof, 1% fee 50/10/20/20) -> unnamed
  * positions -> withdraw to any recipient address (free).
- * Same ShieldRouter pool + note core as the TG Bot.
+ * Same on-chain pool contract as the TG Bot, but website and TG
+ * accounts/balances are separate by default.
  */
 export const TradePanel: React.FC = () => {
   const {
@@ -47,7 +51,7 @@ export const TradePanel: React.FC = () => {
     chainId,
     setChainId,
   } = useAppStore();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const ta = t.tradeApp;
   const isXlayer = chainId === 196;
   const sym = cfg.nativeSymbol; // BNB on BSC, OKB on X Layer
@@ -55,7 +59,9 @@ export const TradePanel: React.FC = () => {
    *  symbol / chain name so no BNB wording leaks into the OKB pool. */
   const L = (text: string): string =>
     isXlayer ? text.replace(/BNB/g, 'OKB').replace(/BSC/g, 'X Layer') : text;
-  const relayerLive = cfg.relayerUrls.length > 0;
+  // Per-chain truth from config, not URL presence (X Layer quote URL
+  // exists for read-only pricing while its relayer is not live).
+  const relayerLive = cfg.network.relayerLive && cfg.relayerUrls.length > 0;
   const sc = useMemo(() => {
     try {
       return shieldConfig(cfg);
@@ -85,20 +91,34 @@ export const TradePanel: React.FC = () => {
   const setSelfSubmit = setSelfSubmitChoice;
   const [balTick, setBalTick] = useState(0);
 
-  // Deep-link prefill (ai.md / SDK / terminals):
-  // '#/trade?action=buy&token=0x…&amount=0.01&chain=bsc|xlayer'
+  // Deep-link prefill (ai.md / SDK / terminals): token / action /
+  // amount / chain / ref query params on the trade hash route.
   // Prefill only — never auto-quote-sign or auto-trade; the user
-  // still reviews and confirms every step.
+  // still reviews and confirms every step. ref is an attribution id:
+  // recorded locally and shown; it does not bind referral rewards
+  // (web trades earn none; referral is a TG Bot feature).
+  const [refId, setRefId] = useState<string | null>(() => {
+    try { return localStorage.getItem('unnamed.ref.v1'); } catch { return null; }
+  });
+  const prefillTokenRef = useRef<string | null>(null);
   useEffect(() => {
     const q = window.location.hash.split('?')[1];
     if (!q) return;
     const p = new URLSearchParams(q);
     const token = (p.get('token') || '').trim();
-    if (isAddress(token) && !/^0x0{40}$/i.test(token)) setTokenAddr(token);
+    if (isAddress(token) && !/^0x0{40}$/i.test(token)) {
+      prefillTokenRef.current = token;
+      setTokenAddr(token);
+    }
     const act = (p.get('action') || p.get('side') || '').toLowerCase();
     if (act === 'buy' || act === 'sell') setSide(act);
     const amt = (p.get('amount') || '').trim();
     if (/^[0-9]+(\.[0-9]+)?$/.test(amt) && Number(amt) > 0) setTradeAmt(amt);
+    const ref = (p.get('ref') || '').trim();
+    if (/^[A-Za-z0-9_-]{1,64}$/.test(ref)) {
+      setRefId(ref);
+      try { localStorage.setItem('unnamed.ref.v1', ref); } catch { /* storage unavailable */ }
+    }
     const ch = (p.get('chain') || '').toLowerCase();
     const target = ch === 'xlayer' || ch === '196' ? 196 : ch === 'bsc' || ch === '56' ? 56 : null;
     if (target && target !== chainId) void setChainId(target as typeof chainId);
@@ -130,9 +150,20 @@ export const TradePanel: React.FC = () => {
     if (vaultStatus === 'unlocked') void refreshBalances();
   }, [vaultStatus, refreshBalances]);
 
-  // Token/quote from the other chain must never carry over.
+  // Token/quote from the other chain must never carry over — except a
+  // deep-link prefill token, which belongs to the chain the link
+  // asked for. Skip the mount run entirely (it used to wipe the
+  // prefill the effect above had just set).
+  const prevChainRef = useRef(chainId);
   useEffect(() => {
-    setTokenAddr('');
+    if (prevChainRef.current === chainId) return;
+    prevChainRef.current = chainId;
+    if (prefillTokenRef.current) {
+      setTokenAddr(prefillTokenRef.current);
+      prefillTokenRef.current = null;
+    } else {
+      setTokenAddr('');
+    }
     setTokenInfo(null);
     setQuote(null);
     setBalTick((x) => x + 1);
@@ -175,13 +206,7 @@ export const TradePanel: React.FC = () => {
       pushToast('success', ta.done, detail);
       await refreshBalances();
     } catch (e) {
-      const raw = (e as Error).message || '';
-      const detail = /user rejected|user denied|ACTION_REJECTED/i.test(raw)
-        ? ta.errCancelled
-        : raw.length > 180 || /CALL_EXCEPTION|execution reverted|0x[0-9a-fA-F]{40,}/.test(raw)
-          ? ta.errGeneric
-          : raw || ta.errGeneric;
-      pushToast('error', ta.failed, detail);
+      pushToast('error', ta.failed, plainErrorMessage(e, locale));
     } finally {
       setBusy('');
       setProgress('');
@@ -219,7 +244,7 @@ export const TradePanel: React.FC = () => {
             ta.sellExceeds.replace('{have}', fmt(held, info.decimals, 2)).replace('{symbol}', info.symbol)
           );
       } else if (amt > balances.bnbWei) {
-        throw new Error(ta.buyExceeds.replace('{have}', fmt(balances.bnbWei, 18)));
+        throw new Error(L(ta.buyExceeds).replace('{have}', fmt(balances.bnbWei, 18)));
       }
     }
     return amt;
@@ -245,8 +270,9 @@ export const TradePanel: React.FC = () => {
         token: info.address,
         isBuy: side === 'buy',
         amountIn: amountIn(info),
-        slippageBps: Math.round((Number(slippage) || 0) * 100),
+        slippageBps: parseSlippageBps(slippage, locale),
         cfg,
+        withImpact: true,
       });
       setQuote(q);
       return `${info.symbol} · ${q.channelLabel}`;
@@ -262,8 +288,9 @@ export const TradePanel: React.FC = () => {
         token: info.address,
         isBuy: side === 'buy',
         amountIn: amt,
-        slippageBps: Math.round((Number(slippage) || 0) * 100),
+        slippageBps: parseSlippageBps(slippage, locale),
         cfg,
+        withImpact: true,
       });
       setQuote(q);
       const res = await shieldTrade({
@@ -273,7 +300,7 @@ export const TradePanel: React.FC = () => {
         isBuy: side === 'buy',
         amountIn: amt,
         quote: q,
-        slippageBps: Math.round((Number(slippage) || 0) * 100),
+        slippageBps: parseSlippageBps(slippage, locale),
         selfSubmitProvider: selfSubmit ? walletProvider : null,
         cfg,
         onProgress: setProgress,
@@ -317,6 +344,16 @@ export const TradePanel: React.FC = () => {
       });
       return `+${fmt(amount, decimals, 2)} ${symbol} → ${recipient.slice(0, 8)}… · via ${res.via}`;
     });
+
+  const minOutText = (() => {
+    if (!quote || !tokenInfo) return '—';
+    let bps = 500;
+    try { bps = parseSlippageBps(slippage, locale); } catch { /* display default */ }
+    const minOut = (quote.netOut * BigInt(10000 - bps)) / 10000n;
+    return side === 'buy'
+      ? `≈ ${fmt(minOut, tokenInfo.decimals, 2)} ${tokenInfo.symbol}`
+      : `≈ ${fmt(minOut, 18)} Shielded ${sym}`;
+  })();
 
   const estOut =
     quote && tokenInfo
@@ -485,10 +522,30 @@ export const TradePanel: React.FC = () => {
               {busy === 'trade' ? ta.busy : side === 'buy' ? ta.buyBtn : ta.sellBtn}
             </PrimaryBtn>
           </div>
+          <p className="mt-2 text-[12px] leading-relaxed text-muted">{slippageHint(locale)}</p>
           {quote && (
-            <p className="mt-3 text-sm leading-relaxed">
-              {ta.route}: <b>{quote.channelLabel}</b> · {ta.estOut}: <b>{estOut}</b>
-              <span className="block text-muted">{isXlayer ? ta.feeLineXlayer : ta.feeLine}</span>
+            <div className="mt-3 text-sm leading-relaxed">
+              <p>
+                {ta.route}: <b>{quote.channelLabel}</b> · {ta.estOut}: <b>{estOut}</b>
+              </p>
+              <p className="text-muted">{ta.quotePreTaxNote}</p>
+              <p>
+                {ta.priceImpact}:{' '}
+                <b>
+                  {quote.priceImpactPct == null
+                    ? ta.impactUnknown
+                    : `${quote.priceImpactPct.toFixed(2)}%`}
+                </b>{' '}
+                · {ta.minOut}: <b>{minOutText}</b>
+              </p>
+              <p className="text-muted">{isXlayer ? ta.feeLineXlayer : ta.feeLine}</p>
+            </div>
+          )}
+          {refId && (
+            <p className="mt-3 text-[12px] leading-relaxed text-muted">
+              {locale === 'zh'
+                ? `邀请标识 ref：${refId}（已记录；网站交易不产生返佣，返佣在 TG Bot）`
+                : `Referral id ref: ${refId} (recorded; web trades earn no referral — referral lives in the TG Bot)`}
             </p>
           )}
         </div>

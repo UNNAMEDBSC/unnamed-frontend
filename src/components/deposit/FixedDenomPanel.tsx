@@ -144,8 +144,8 @@ export const FixedDenomPanel: React.FC<Props> = (props) => {
         </div>
         <p className="text-xs text-muted leading-relaxed">
           {L(
-            '龙卷风式固定面额池，和隐私交易池、屏蔽转账池分开，凭证不混。只能存固定五档（0.01 / 0.05 / 0.1 / 0.5 / 1 BNB），整张凭证一次提完、没有找零。存入和提现的地址、面额、时间都公开，藏的是「哪笔存款对应哪笔提现」——同面额存的人越多、等得越久，匿名集越大、越难对上；人少时隐私很弱。提现收 0.1% 协议费，另加中继费（默认 0.0002 BNB，最低 0.00012）覆盖提交 gas，由中继提交付 gas，你的钱包不会出现在提现旁；中继失败回退钱包自提交，提交地址将公开、中继费归你自己。未审计，单方测试 setup；凭证丢了钱不可恢复。',
-            'A Tornado-style fixed-denomination pool — separate from the trading pool and the shielded-transfer pool; credentials never mix. Deposits are exactly 0.01 / 0.05 / 0.1 / 0.5 / 1 BNB and each credential withdraws whole, with no change. Deposit and withdrawal addresses, denominations and times are public; what is hidden is which deposit matches which withdrawal — the more same-denomination deposits and the longer you wait, the larger the anonymity set and the harder the link; with few deposits privacy is weak. Withdrawals charge a 0.1% protocol fee plus a separate relayer fee (default 0.0002 BNB, minimum 0.00012) covering submission gas — the relayer submits and pays gas, so your wallet never appears next to the withdrawal; if the relayer fails, your wallet self-submits, the submitter address becomes public and the relayer fee returns to you. Unaudited, single-party test setup; a lost credential means unrecoverable funds.'
+            '龙卷风式固定面额池，和隐私交易池、屏蔽转账池分开，凭证不混。只能存固定五档（0.01 / 0.05 / 0.1 / 0.5 / 1 BNB），整张凭证一次提完、没有找零。存入和提现的地址、面额、时间都公开，藏的是「哪笔存款对应哪笔提现」——同面额存的人越多、等得越久，匿名集越大、越难对上；人少时隐私很弱。提现收 0.1% 协议费，另加中继费（默认 0.0002 BNB，最低 0.00012）覆盖提交 gas，由中继提交付 gas，你的钱包不会出现在提现旁；中继失败回退钱包自提交，提交地址将公开、中继费归你自己。单方测试 setup；凭证丢了钱不可恢复。',
+            'A Tornado-style fixed-denomination pool — separate from the trading pool and the shielded-transfer pool; credentials never mix. Deposits are exactly 0.01 / 0.05 / 0.1 / 0.5 / 1 BNB and each credential withdraws whole, with no change. Deposit and withdrawal addresses, denominations and times are public; what is hidden is which deposit matches which withdrawal — the more same-denomination deposits and the longer you wait, the larger the anonymity set and the harder the link; with few deposits privacy is weak. Withdrawals charge a 0.1% protocol fee plus a separate relayer fee (default 0.0002 BNB, minimum 0.00012) covering submission gas — the relayer submits and pays gas, so your wallet never appears next to the withdrawal; if the relayer fails, your wallet self-submits, the submitter address becomes public and the relayer fee returns to you. Single-party test setup; a lost credential means unrecoverable funds.'
           )}
         </p>
         {configured ? (
@@ -225,7 +225,10 @@ export const FixedDenomPanel: React.FC<Props> = (props) => {
                   {denomLabel(d)} BNB
                   <span className="block text-[12px] font-normal opacity-80">
                     {stats
-                      ? L(`匿名集 ${stats.deposits} 笔存款`, `anonymity set: ${stats.deposits} deposits`)
+                      ? L(
+                          `匿名集 ${Math.max(stats.deposits - stats.withdrawals, 0)} 笔未提现存款`,
+                          `anonymity set: ${Math.max(stats.deposits - stats.withdrawals, 0)} unwithdrawn deposits`
+                        )
                       : L('匿名集 —', 'anonymity set: —')}
                   </span>
                 </button>
@@ -233,8 +236,8 @@ export const FixedDenomPanel: React.FC<Props> = (props) => {
             })}
           </div>
           <p className="mt-1.5 text-[12px] text-muted leading-relaxed">
-            {L('存入免费，自己付 gas，另留一点 BNB 付 gas。存款地址和面额公开。匿名集就是该面额已有的存款笔数——存完等一等、同面额存款变多后再提现，更难被对上；存完马上提现最容易被时间关联。',
-              'Deposits are free — you pay gas; keep a little BNB for gas. Deposit address and denomination are public. The anonymity set is the number of existing deposits at that denomination — waiting for more same-denomination deposits before withdrawing makes linking harder; withdrawing immediately is easiest to correlate by time.')}
+            {L('存入免费，自己付 gas，另留一点 BNB 付 gas。存款地址和面额公开。匿名集只算该面额还没提现的存款笔数（总存款减总提现）——存完等一等、同面额未提现存款变多后再提现，更难被对上；存完马上提现最容易被时间关联。',
+              'Deposits are free — you pay gas; keep a little BNB for gas. Deposit address and denomination are public. The anonymity set counts only unwithdrawn deposits at that denomination (total deposits minus total withdrawals) — waiting for more unwithdrawn same-denomination deposits before withdrawing makes linking harder; withdrawing immediately is easiest to correlate by time.')}
           </p>
         </div>
         <button type="submit" disabled={busy || !configured} className={btnCls} style={btnStyle}>

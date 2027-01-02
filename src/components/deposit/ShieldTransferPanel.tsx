@@ -138,14 +138,14 @@ export const ShieldTransferPanel: React.FC<Props> = (props) => {
       <div className="border border-line bg-recessed p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase">
-            {L('屏蔽转账——藏金额、藏收付款方', 'SHIELDED TRANSFER — AMOUNT & PARTIES HIDDEN')}
+            {L('屏蔽转账——藏收付款方关联', 'SHIELDED TRANSFER — PARTIES UNLINKED')}
           </span>
           <span className="px-1.5 py-0.5 border border-accent text-accent text-[12px]">BSC</span>
         </div>
         <p className="text-xs text-muted leading-relaxed">
           {L(
-            '这是独立的屏蔽转账池，和隐私交易池分开、票据不混。存入和提现免费（自己付 gas），地址、金额、时间公开；池内转账藏付款方和收款方，收 0.1% 协议费（转 1 BNB，收款人到账 0.999），另加 0.00015 BNB 中继费覆盖提交 gas，由中继提交付 gas。池子刚上线、票据还少，匿名集小，人多才真藏得住。未审计，票据丢了钱不可恢复。',
-            'A separate shielded-transfer pool — not the trading pool; notes never mix. Deposits and withdrawals are free (you pay gas) and their address/amount/time are public; in-pool transfers hide sender and recipient, charge a 0.1% protocol fee (send 1 BNB, recipient receives 0.999), plus a separate 0.00015 BNB relayer fee covering submission gas — the relayer submits and pays gas. The pool is new with few notes, so the anonymity set is small. Unaudited; lost notes mean unrecoverable funds.'
+            '这是独立的屏蔽转账池，和隐私交易池分开、票据不混。存入和提现免费（自己付 gas），地址、金额、时间公开；池内转账藏付款方和收款方，收 0.1% 协议费（转 1 BNB，收款人到账 0.999），另加 0.00015 BNB 中继费覆盖提交 gas，由中继提交付 gas。池子刚上线、票据还少，匿名集小，人多才真藏得住。票据丢了钱不可恢复。',
+            'A separate shielded-transfer pool — not the trading pool; notes never mix. Deposits and withdrawals are free (you pay gas) and their address/amount/time are public; in-pool transfers hide sender and recipient, charge a 0.1% protocol fee (send 1 BNB, recipient receives 0.999), plus a separate 0.00015 BNB relayer fee covering submission gas — the relayer submits and pays gas. The pool is new with few notes, so the anonymity set is small. Lost notes mean unrecoverable funds.'
           )}
         </p>
         <p className="text-[12px] text-muted break-all">

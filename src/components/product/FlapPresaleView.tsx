@@ -36,12 +36,14 @@ import {
   PAIR_ASSETS,
   fmtPairAmount,
   graduationTarget,
+  fetchLiveGraduationTarget,
   pairAssetBySymbol,
   type PairAsset,
 } from '@/adapters/flapPairAssets';
 import { uploadAvatarToIpfs } from '@/adapters/ipfs';
 import { fmtDelay, planRedeemSplit } from '@/lib/redeemSplit';
 import { GhostBtn, PrimaryBtn } from './shared';
+import { plainErrorMessage } from '@/lib/plainError';
 
 const inputCls =
   'w-full bg-recessed border border-line px-3 py-3 text-base min-h-[48px] outline-none focus:border-accent';
@@ -221,7 +223,7 @@ export const FlapPresaleView: React.FC = () => {
       await refresh();
       await refreshBalances();
     } catch (e) {
-      pushToast('error', zh ? '失败' : 'Failed', (e as Error).message);
+      pushToast('error', zh ? '失败' : 'Failed', plainErrorMessage(e, locale));
     } finally {
       setBusy('');
       setProgress('');
@@ -242,16 +244,16 @@ export const FlapPresaleView: React.FC = () => {
   const assetBadge = (a: PairAsset) => (
     <span className="flex flex-wrap gap-1.5">
       {a.symbol === 'BNB' ? (
-        <span className="border border-line px-1.5 py-0.5 font-mono text-[11px] text-accent">
+        <span className="border border-line px-1.5 py-0.5 font-mono text-[12px] text-accent">
           {zh ? '隐私路径：原生 BNB' : 'Privacy: native BNB'}
         </span>
       ) : (
-        <span className="border border-line px-1.5 py-0.5 font-mono text-[11px] text-muted">
+        <span className="border border-line px-1.5 py-0.5 font-mono text-[12px] text-muted">
           {zh ? '隐私路径：深度待核查（暂禁用）' : 'Privacy: depth unchecked (disabled)'}
         </span>
       )}
       {a.postLaunchTradePending && (
-        <span className="border border-line px-1.5 py-0.5 font-mono text-[11px] text-muted">
+        <span className="border border-line px-1.5 py-0.5 font-mono text-[12px] text-muted">
           {zh ? '发射后买卖待验' : 'Post-launch trading unverified'}
         </span>
       )}
@@ -450,10 +452,20 @@ export const FlapPresaleView: React.FC = () => {
         avatarMeta && avatarMeta.desc === desc
           ? avatarMeta.cid
           : (await uploadAvatarToIpfs(avatarBlob, desc, FLAP_PRESALE_CONFIG.address)).metadataCid;
-      const target =
-        createAsset.symbol === 'BNB'
-          ? 0n // contract default 16.21 BNB
-          : parseUnits(graduationTarget(createAsset).toFixed(createAsset.decimals), createAsset.decimals);
+      // Non-BNB: re-read flap's CURRENT r at creation time and lock
+      // that target — never the 2026-12-22 snapshot. Any failure
+      // aborts creation (no snapshot fallback).
+      let target = 0n; // BNB: contract default 16.21 BNB
+      if (createAsset.symbol !== 'BNB') {
+        setProgress(zh ? '正在重读 flap 现行参数…' : 'Re-reading current flap parameters…');
+        const live = await fetchLiveGraduationTarget(createAsset);
+        target = parseUnits(live.target.toFixed(createAsset.decimals), createAsset.decimals);
+        setProgress(
+          zh
+            ? `flap 现行 r=${live.r}，毕业目标锁定 ${live.target} ${createAsset.symbol}`
+            : `Current flap r=${live.r}; graduation target locked at ${live.target} ${createAsset.symbol}`
+        );
+      }
       const res = await createFlapProject({
         walletProvider: walletProvider!,
         account: account!.publicAddress,
@@ -952,8 +964,8 @@ export const FlapPresaleView: React.FC = () => {
                 ? '毕业目标 16.21 BNB（合约默认，含缓冲；超额按份额退）。'
                 : 'Graduation target 16.21 BNB (contract default with buffer; excess refunds pro-rata).'
               : zh
-                ? `毕业目标约 ${fmtPairAmount(graduationTarget(createAsset))} ${createAsset.symbol}（按 2026-12-22 flap 参数快照估算，r 随价格变，创建锁定后不可改；非 BNB 隐私认购深度待核查、暂禁用，认购走公开路径）。`
-                : `Graduation target ≈${fmtPairAmount(graduationTarget(createAsset))} ${createAsset.symbol} (2026-12-22 flap parameter snapshot; r moves with price and locks at creation. Non-BNB privacy subscribe is depth-unchecked/disabled; subscribing is public-path only).`}
+                ? `毕业目标约 ${fmtPairAmount(graduationTarget(createAsset))} ${createAsset.symbol}（列表数字按 2026-12-22 flap 参数快照估算；创建时会重读 flap 现行参数并锁定，读不到就中止创建、不用旧快照。非 BNB 隐私认购深度待核查、暂禁用，认购走公开路径）。`
+                : `Graduation target ≈${fmtPairAmount(graduationTarget(createAsset))} ${createAsset.symbol} (list figure is a 2026-12-22 flap snapshot estimate; creation re-reads flap's current parameters and locks those — if that read fails, creation aborts instead of using the old snapshot. Non-BNB privacy subscribe is depth-unchecked/disabled; subscribing is public-path only).`}
           </p>
           <label className={labelCls}>{zh ? '认购时长（天）' : 'Duration (days)'}</label>
           <div className="flex flex-wrap gap-2">

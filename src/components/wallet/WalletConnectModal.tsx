@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
+import { plainErrorMessage } from '@/lib/plainError';
 import type { WalletProviderInfo } from '@/types/protocol';
 import { discoverEip6963Wallets } from '@/lib/wallet';
 import { fmtNum, shortenHex } from '@/lib/crypto';
@@ -27,7 +28,7 @@ export const WalletConnectModal: React.FC = () => {
     chainId === 196
       ? text.replace(/BSC MAINNET \(56\)/g, 'X LAYER (196)').replace(/BSC MAINNET/g, 'X LAYER').replace(/BSC/g, 'X Layer').replace(/BNB/g, 'OKB')
       : text;
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const [detectedWallets, setDetectedWallets] = useState<WalletProviderInfo[]>([]);
   const [busy, setBusy] = useState(false);
@@ -51,7 +52,7 @@ export const WalletConnectModal: React.FC = () => {
       await connectWallet(wallet);
       pushToast('success', t.toasts.walletConnected, `${wallet.name} (${shortenHex(wallet.rdns, 12, 4)})`);
     } catch (err) {
-      pushToast('error', t.toasts.connectFailed, (err as Error).message);
+      pushToast('error', t.toasts.connectFailed, plainErrorMessage(err, locale));
     } finally {
       setBusy(false);
     }
@@ -80,7 +81,7 @@ export const WalletConnectModal: React.FC = () => {
         <div className="px-4 sm:px-6 py-4 border-b border-line flex items-center justify-between gap-3 bg-surface">
           <div>
             <div className="text-[12px] font-mono tracking-[0.070em] text-muted uppercase">
-              BLS12-381 // EIP-6963 // {NET.isTestnet ? 'BSC TESTNET' : NET.chainName.toUpperCase()} {NET.chainId}
+              BLS12-381 // EIP-6963 // {NET.chainName.toUpperCase()} {NET.chainId}
             </div>
             <h2
               className={

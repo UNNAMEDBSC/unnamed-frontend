@@ -134,8 +134,11 @@ interface AppContextValue {
   /** Back-compat alias of tokenBalance. */
   genesisBalance: number;
   noteCount: number;
+  /** Unspent shield notes across ALL chains — what the encrypted
+   *  backup actually contains (noteCount is current-chain only). */
+  backupNoteCount: number;
   pendingOpCount: number;
-  /** Public tBNB balance of the connected wallet; null when not connected. */
+  /** Public native balance of the connected wallet; null when not connected. */
   publicBnbBalance: number | null;
   executeOrder: (
     params: OrderParams
@@ -269,9 +272,16 @@ function parseHashRoute(): RouteView {
   if (parts[0] === 'deposit' || parts[0] === 'bridge' || parts[0] === 'shield') return 'deposit';
   if (parts[0] === 'tg' || parts[0] === 'telegram' || parts[0] === 'bot') return 'tg';
   if (parts[0] === 'docs' || parts[0] === 'whitepaper' || parts[0] === 'paper') return 'docs';
-  // Product home is the default. Legacy routes from the old site
-  // (terminal / studio / vault / pool/...) land here too.
-  return 'product';
+  if (parts[0] === 'burn') return 'burn';
+  if (parts[0] === 'compare' || parts[0] === 'vs') return 'compare';
+  // Home + known legacy routes land on product; anything else is a
+  // real 404 so mistyped/shared links don't silently look like home.
+  if (
+    !parts[0] ||
+    ['product', 'home', 'dual', 'terminal', 'studio', 'vault', 'pool'].includes(parts[0])
+  )
+    return 'product';
+  return 'notfound';
 }
 
 const weiToNum = (wei: bigint): number => Number(formatEther(wei));
@@ -674,7 +684,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const trades = useMemo<BlindTrade[]>(() => [], []);
 
-  const { shieldedBnbBalance, tokenBalance, positions, noteCount, pendingOpCount } =
+  const { shieldedBnbBalance, tokenBalance, positions, noteCount, backupNoteCount, pendingOpCount } =
     useMemo(() => {
       void notesVersion;
       const bal = shieldBalances(cfg.poolAddress, cfg.chainId);
@@ -697,6 +707,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         noteCount: loadShieldNotes().filter(
           (n) => shieldNoteChainId(n) === cfg.chainId && n.status !== 'spent'
         ).length,
+        backupNoteCount: loadShieldNotes().filter((n) => n.status !== 'spent').length,
         pendingOpCount: loadShieldPending().filter(
           (o) => (o.chainId ?? 56) === cfg.chainId
         ).length,
@@ -708,7 +719,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ---- flows ------------------------------------------------------------------
   const executeOrder = useCallback(async (_params: OrderParams) => {
     void _params;
-    throw new Error('Use the Trade page or TG Bot to trade from your shielded balance');
+    throw new Error('Use the Trade page to trade from your website shielded balance (TG Bot has its own separate custodial balance)');
   }, []);
 
   const shieldDeposit = useCallback(
@@ -964,6 +975,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     tokenBalance,
     genesisBalance: tokenBalance,
     noteCount,
+    backupNoteCount,
     pendingOpCount,
     publicBnbBalance,
     executeOrder,

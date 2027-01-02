@@ -152,3 +152,52 @@ export const fmtPairAmount = (v: number): string => {
     maximumFractionDigits: digits,
   });
 };
+
+/** Live graduation target: re-read flap's CURRENT curve parameter r
+ *  for this asset from flap's official quote-tokens API at creation
+ *  time. The r snapshot above (2026-12-22) is display-only and must
+ *  never be locked into a contract — r moves with price. Throws on
+ *  any failure (network, asset missing, bad r); callers must abort
+ *  creation rather than fall back to the snapshot. */
+export async function fetchLiveGraduationTarget(
+  asset: PairAsset
+): Promise<{ r: number; target: number }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10_000);
+  let data: unknown;
+  try {
+    const res = await fetch('https://flap.sh/api/launch/quote-tokens', {
+      signal: ctrl.signal,
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`flap live parameters HTTP ${res.status}`);
+    data = await res.json();
+  } catch (e) {
+    throw new Error(
+      `flap live parameters unavailable (${(e as Error).message || 'network'}) — creation aborted, snapshot not used`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  const chains = (data as { chains?: Array<Record<string, unknown>> })?.chains;
+  const chain = Array.isArray(chains)
+    ? chains.find((c) => Number(c.chainId) === 56)
+    : undefined;
+  const tokens = chain?.quoteTokens as
+    | Array<{ address?: string; decimals?: number; curve?: { r?: string } }>
+    | undefined;
+  const hit = Array.isArray(tokens)
+    ? tokens.find(
+        (tk) =>
+          typeof tk.address === 'string' &&
+          tk.address.toLowerCase() === asset.address.toLowerCase()
+      )
+    : undefined;
+  if (!hit) throw new Error('flap live parameters: asset not in current flap list — creation aborted');
+  if (hit.decimals != null && Number(hit.decimals) !== asset.decimals)
+    throw new Error('flap live parameters: decimals mismatch — creation aborted');
+  const r = Number(hit.curve?.r);
+  if (!Number.isFinite(r) || r <= 0)
+    throw new Error('flap live parameters: invalid r — creation aborted');
+  return { r, target: r * GRADUATION_FACTOR };
+}

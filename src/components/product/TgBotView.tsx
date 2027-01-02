@@ -2,7 +2,7 @@ import React from 'react';
 import { useAppStore } from '@/store/AppContext';
 import { useI18n } from '@/i18n/useI18n';
 import { APP_CONFIG } from '@/adapters/config';
-import { Eyebrow, PageShell, PrimaryBtn, SectionTitle, TgEntry } from './shared';
+import { Eyebrow, PageShell, PrimaryBtn, PromoPanel, SectionTitle, TgEntry } from './shared';
 
 /**
  * TG Bot page: main trading entry. Link is configuration
@@ -34,6 +34,10 @@ export const TgBotView: React.FC = () => {
             <p className="mt-2 text-sm md:text-base leading-relaxed">{tg.pendingBody}</p>
           </div>
         )}
+      </div>
+
+      <div className="mt-8">
+        <PromoPanel />
       </div>
 
       <div className="mt-12">

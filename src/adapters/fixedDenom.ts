@@ -114,7 +114,7 @@ export interface FixedDenomState {
   totalProtocolFeesWei: bigint;
   totalRelayerFeesWei: bigint;
   /** Per-denomination stats keyed by denomination wei string.
-   *  deposits = anonymity-set size for that denomination. */
+   *  Anonymity-set size = deposits - withdrawals (unwithdrawn only). */
   byDenomination: Record<
     string,
     { deposits: number; withdrawals: number; outstandingWei: bigint }
@@ -179,7 +179,24 @@ async function deployBlock(cfg: ProtocolRuntimeConfig): Promise<number> {
 }
 
 const LEAF_KEY = `unnamed.leaves.v1.56.${POOL}`;
+
+/** Relay leaf index first: public BSC RPCs cap eth_getLogs at ~100
+ *  blocks, so a browser full scan from the deploy block fails
+ *  (sync-failed toast, anonymity set stuck at —). Root is verified
+ *  against chain in freshTree before any proof uses these leaves. */
+async function fetchLeavesViaRelay(pool: string): Promise<bigint[] | null> {
+  try {
+    const res = await fetch(`https://relay.unnamed.meme/relay/pool-leaves?pool=${pool}`);
+    if (!res.ok) return null;
+    const body = (await res.json()) as { leaves?: unknown };
+    if (!Array.isArray(body.leaves) || body.leaves.some((x) => typeof x !== 'string')) return null;
+    return body.leaves.map((x) => BigInt(x as string));
+  } catch { return null; }
+}
+
 async function fetchLeaves(cfg: ProtocolRuntimeConfig): Promise<bigint[]> {
+  const viaRelay = await fetchLeavesViaRelay('fixed');
+  if (viaRelay) return viaRelay;
   const provider = getProvider(cfg);
   const iface = new Interface(FIXED_DENOM_ABI as unknown as string[]);
   const head = await provider.getBlockNumber();
@@ -278,8 +295,11 @@ export async function syncFixedDenom(
   cfg: ProtocolRuntimeConfig = getRuntimeConfig()
 ): Promise<FixedDenomState> {
   requireConfigured(cfg);
-  await freshTree(cfg);
-  return fetchFixedDenomState(cfg);
+  const state = await fetchFixedDenomState(cfg);
+  // Leaf/status reconcile is best-effort for display sync; withdraw
+  // still hard-requires a root-verified tree via freshTree.
+  await freshTree(cfg).catch(() => undefined);
+  return state;
 }
 
 // ---- proving ----------------------------------------------------------------

@@ -5,14 +5,18 @@ import { useI18n } from '@/i18n/useI18n';
 import { fmtNum, shortenHex } from '@/lib/crypto';
 import { BackupPanel } from '@/components/backup/BackupPanel';
 import { CrosschainPanel } from '@/components/deposit/CrosschainPanel';
+import { ShieldTransferPanel } from '@/components/deposit/ShieldTransferPanel';
+import { FixedDenomPanel } from '@/components/deposit/FixedDenomPanel';
+import { PqTransferPanel } from '@/components/deposit/PqTransferPanel';
 import { plainErrorMessage } from '@/lib/plainError';
 
-type BridgeTab = 'shield' | 'unshield' | 'crosschain' | 'backup';
+type BridgeTab = 'shield' | 'unshield' | 'crosschain' | 'transfer' | 'fixed' | 'pq' | 'backup';
 
 const STANDARD_DENOMS = [0.1, 0.5, 1.0, 5.0];
 
-/** Deposit entry wired to the ShieldRouter pool — the same pool and
- *  notes as the Trade page and the TG Bot. Withdrawals are free
+/** Deposit entry wired to the ShieldRouter pool — same on-chain pool contract
+ *  as the Trade page and the TG Bot, but website notes/balances are
+ *  self-custodial and separate from TG by default. Withdrawals are free
  *  and can go to any recipient address (default: connected wallet). */
 export const DepositView: React.FC = () => {
   const {
@@ -41,7 +45,13 @@ export const DepositView: React.FC = () => {
   const { t, locale } = useI18n();
   const shieldedUnit = isXlayer ? t.header.shieldedOkbUnit : t.header.shieldedBnbUnit;
 
-  const [tab, setTab] = useState<BridgeTab>('shield');
+  const [tab, setTab] = useState<BridgeTab>(() => {
+    // Deep link: '#/deposit?tab=pq' (Quantum page) etc.
+    const q = window.location.hash.split('?')[1];
+    const want = q ? new URLSearchParams(q).get('tab') : null;
+    const tabs: BridgeTab[] = ['shield', 'unshield', 'crosschain', 'transfer', 'fixed', 'pq', 'backup'];
+    return tabs.includes(want as BridgeTab) ? (want as BridgeTab) : 'shield';
+  });
   const [depositAmount, setDepositAmount] = useState<string>('0.10');
   const [withdrawAmount, setWithdrawAmount] = useState<string>('0.10');
   // Recipient defaults to the connected wallet until edited; any 0x
@@ -52,12 +62,12 @@ export const DepositView: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
   const [selfSubmitChoice, setSelfSubmitChoice] = useState(false);
-  const relayerLive = cfg.relayerUrls.length > 0;
+  const relayerLive = cfg.network.relayerLive && cfg.relayerUrls.length > 0;
   const selfSubmit = relayerLive ? selfSubmitChoice : true;
   const setSelfSubmit = setSelfSubmitChoice;
   // Cross-chain panel targets the BSC pool; never show it on X Layer.
   useEffect(() => {
-    if (isXlayer && tab === 'crosschain') setTab('shield');
+    if (isXlayer && (tab === 'crosschain' || tab === 'transfer' || tab === 'fixed' || tab === 'pq')) setTab('shield');
   }, [isXlayer, tab]);
 
   // Idle-prefetch withdraw proof files once the user can actually withdraw.
@@ -162,7 +172,7 @@ export const DepositView: React.FC = () => {
           </div>
         </div>
         <div className="p-4 md:p-5">
-          <div className="text-[12px] text-muted uppercase">{t.bridge.shieldedPoolBal}</div>
+          <div className="text-[12px] text-muted uppercase">{L(t.bridge.shieldedPoolBal)}</div>
           <div className="text-lg sm:text-xl md:text-2xl font-bold text-accent tnum mt-1 break-all">
             {fmtNum(shieldedBnbBalance, 4)} {shieldedUnit}
           </div>
@@ -178,7 +188,7 @@ export const DepositView: React.FC = () => {
         </div>
         <p className="mt-2 leading-relaxed text-muted">
           {isXlayer
-            ? 'X Layer ShieldRouter pool (Uniswap V3 channel). Separate from the BSC pool — same contract address, different chain; notes never mix.'
+            ? 'X Layer ShieldRouter pool (channels: Uniswap V3/V2/V4 hookless, flap, multi-hop). Separate from the BSC pool — same contract address, different chain; notes never mix.'
             : t.bridge.flapPoolConfigured}
         </p>
         <div className="mt-3 border-t border-line/40 pt-3">
@@ -194,12 +204,22 @@ export const DepositView: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex overflow-x-auto border-x border-b border-line font-mono text-[12px] font-semibold">
+      <p className="border-x border-b border-line bg-bg px-4 py-1.5 text-[12px] text-muted md:hidden">
+        {locale === 'zh' ? '页签可左右滑动查看更多 →' : 'Swipe the tabs sideways for more →'}
+      </p>
+      <div className="flex overflow-x-auto border-x border-b border-line font-mono text-[12px] font-semibold [scrollbar-width:thin]">
         {(
           [
             ['shield', L(t.bridge.shieldTab)],
             ['unshield', L(t.bridge.unshieldTab)],
-            ...(isXlayer ? [] : [['crosschain', t.bridge.crosschainTab] as [BridgeTab, string]]),
+            ...(isXlayer
+              ? []
+              : [
+                  ['crosschain', t.bridge.crosschainTab] as [BridgeTab, string],
+                  ['transfer', t.bridge.transferTab] as [BridgeTab, string],
+                  ['fixed', t.bridge.fixedTab] as [BridgeTab, string],
+                  ['pq', t.bridge.pqTab] as [BridgeTab, string],
+                ]),
             ['backup', t.bridge.backupTab],
           ] as [BridgeTab, string][]
         ).map(([tid, label]) => (
@@ -207,7 +227,7 @@ export const DepositView: React.FC = () => {
             key={tid}
             type="button"
             onClick={() => setTab(tid)}
-            className="flex-1 min-w-[132px] sm:min-w-[148px] py-3 px-1.5 sm:px-2 min-h-[48px] border-r last:border-r-0 border-line/40 transition-colors break-words leading-snug text-[12px]"
+            className="flex-1 min-w-[104px] sm:min-w-[118px] py-3 px-1.5 sm:px-2 min-h-[48px] border-r last:border-r-0 border-line/40 transition-colors break-words leading-snug text-[12px]"
             style={{
               backgroundColor: tab === tid ? 'var(--bg-inverse)' : 'var(--bg-surface)',
               color: tab === tid ? 'var(--text-inverse)' : 'var(--text-muted)',
@@ -272,10 +292,10 @@ export const DepositView: React.FC = () => {
                 <span>{t.bridge.depositFee}</span>
                 <span className="tnum">0 {SYM}</span>
               </div>
-              <div className="text-[12px] text-muted">{t.bridge.depositCapNote}</div>
+              <div className="text-[12px] text-muted">{L(t.bridge.depositCapNote)}</div>
               <div className="flex items-center justify-between font-semibold">
                 <span>{t.bridge.estReceiveLabel}</span>
-                <span className="tnum text-accent">{depNum.toFixed(4)} {shieldedUnit}</span>
+                <span className="tnum text-accent">{fmtNum(depNum, 4)} {shieldedUnit}</span>
               </div>
             </div>
 
@@ -329,7 +349,7 @@ export const DepositView: React.FC = () => {
 
             <div>
               <div className="flex items-center justify-between text-[12px] text-muted uppercase mb-1.5">
-                <span>{t.bridge.customAmountLabel} ({t.header.shieldedBnbUnit})</span>
+                <span>{t.bridge.customAmountLabel} ({shieldedUnit})</span>
                 <button
                   type="button"
                   onClick={() => setWithdrawAmount(String(shieldedBnbBalance))}
@@ -353,10 +373,10 @@ export const DepositView: React.FC = () => {
                 <span>{t.bridge.withdrawFee}</span>
                 <span className="tnum">0 {shieldedUnit}</span>
               </div>
-              <div className="text-[12px] text-muted">{t.bridge.depositCapNote}</div>
+              <div className="text-[12px] text-muted">{L(t.bridge.depositCapNote)}</div>
               <div className="flex items-center justify-between font-semibold">
                 <span>{t.bridge.estReceiveLabel}</span>
-                <span className="tnum text-accent">{witNum.toFixed(4)} {SYM}</span>
+                <span className="tnum text-accent">{fmtNum(witNum, 4)} {SYM}</span>
               </div>
             </div>
 
@@ -402,12 +422,46 @@ export const DepositView: React.FC = () => {
           />
         )}
 
+        {tab === 'transfer' && !isXlayer && (
+          <ShieldTransferPanel
+            locale={locale}
+            account={account?.publicAddress ?? null}
+            walletProvider={walletProvider}
+            vaultUnlocked={vaultStatus === 'unlocked'}
+            onConnect={() => setWalletModalOpen(true)}
+            onUnlockVault={() => setVaultGateOpen(true)}
+            pushToast={pushToast}
+          />
+        )}
+
+        {tab === 'fixed' && !isXlayer && (
+          <FixedDenomPanel
+            locale={locale}
+            account={account?.publicAddress ?? null}
+            walletProvider={walletProvider}
+            vaultUnlocked={vaultStatus === 'unlocked'}
+            onConnect={() => setWalletModalOpen(true)}
+            onUnlockVault={() => setVaultGateOpen(true)}
+            pushToast={pushToast}
+          />
+        )}
+
+        {tab === 'pq' && !isXlayer && (
+          <PqTransferPanel
+            locale={locale}
+            account={account?.publicAddress ?? null}
+            walletProvider={walletProvider}
+            onConnect={() => setWalletModalOpen(true)}
+            pushToast={pushToast}
+          />
+        )}
+
         {tab === 'backup' && (
           <div className="max-w-3xl space-y-5">
             <div className="border border-accent bg-recessed p-4">
               <div className="text-xs font-semibold text-accent">{t.bridge.contractGuarantee}</div>
-              <p className="mt-2 text-xs text-ink leading-relaxed">{t.bridge.backupBody}</p>
-              <p className="mt-2 text-xs text-muted leading-relaxed">{t.bridge.ragequitBody}</p>
+              <p className="mt-2 text-xs text-ink leading-relaxed">{L(t.bridge.backupBody)}</p>
+              <p className="mt-2 text-xs text-muted leading-relaxed">{L(t.bridge.ragequitBody)}</p>
             </div>
 
             <div className="border border-line bg-surface p-4">
@@ -418,7 +472,7 @@ export const DepositView: React.FC = () => {
             </div>
 
             <div className="border border-line bg-surface p-4 space-y-2">
-              <div className="text-[12px] font-semibold uppercase">{t.bridge.poolAddressLabel}</div>
+              <div className="text-[12px] font-semibold uppercase">{L(t.bridge.poolAddressLabel)}</div>
               <pre className="p-3 bg-bg border border-line/50 text-[12px] overflow-x-auto text-ink break-all whitespace-pre-wrap">
                 {selectedPool.address}
                 {'\n'}

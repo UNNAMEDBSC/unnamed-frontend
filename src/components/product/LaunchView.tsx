@@ -29,6 +29,8 @@ import {
   type LaunchCoin,
 } from '@/adapters/launchCurve';
 import { GhostBtn, PrimaryBtn } from './shared';
+import { plainErrorMessage } from '@/lib/plainError';
+import { parseSlippageBps, slippageHint } from '@/lib/slippage';
 import { LaunchChart } from './LaunchChart';
 import { FlapPresaleView } from './FlapPresaleView';
 import { DIVIDEND_ASSETS, dividendAssetEnabled } from '@/adapters/dividendAssets';
@@ -138,6 +140,7 @@ export const LaunchView: React.FC = () => {
   const [tradeAmt, setTradeAmt] = useState('0.01');
   const [slippage, setSlippage] = useState('5');
   const [quoteOut, setQuoteOut] = useState<bigint | null>(null);
+  const [quoteImpact, setQuoteImpact] = useState<number | null>(null);
   const [publicAck, setPublicAck] = useState(false);
   const [depositAmt, setDepositAmt] = useState('0.05');
 
@@ -190,30 +193,30 @@ export const LaunchView: React.FC = () => {
     side === 'buy' ? parseEther(tradeAmt || '0') : parseUnits(tradeAmt || '0', 18);
 
   /** Quote for the list trade panel; returns net out + channel label. */
-  const fetchTradeQuote = async (amt: bigint): Promise<{ netOut: bigint; label: string }> => {
+  const fetchTradeQuote = async (amt: bigint): Promise<{ netOut: bigint; label: string; impact: number | null }> => {
     if (!coin) throw new Error('no coin');
-    const slipBps = Math.round((Number(slippage) || 0) * 100);
+    const slipBps = parseSlippageBps(slippage, locale);
     if (mode === 'unnamed' && !coin.graduated) {
       const q = await quoteCurveShield({ token: coin.token, isBuy: side === 'buy', amountIn: amt, cfg });
-      return { netOut: q.netOut, label: q.channelLabel };
+      return { netOut: q.netOut, label: q.channelLabel, impact: null };
     }
     if (mode === 'unnamed') {
       const q = await quoteShieldTrade({
-        token: coin.token, isBuy: side === 'buy', amountIn: amt, slippageBps: slipBps, cfg,
+        token: coin.token, isBuy: side === 'buy', amountIn: amt, slippageBps: slipBps, cfg, withImpact: true,
       });
-      return { netOut: q.netOut, label: q.channelLabel };
+      return { netOut: q.netOut, label: q.channelLabel, impact: q.priceImpactPct ?? null };
     }
     const out = await quotePublicTrade({
       token: coin.token, isBuy: side === 'buy', amountIn: amt, graduated: coin.graduated, cfg,
     });
-    return { netOut: out, label: zh ? '公开报价' : 'Public quote' };
+    return { netOut: out, label: zh ? '公开报价' : 'Public quote', impact: null };
   };
 
   /** Unnamed sell quote for any held token: curve channel while the
    *  coin is pre-graduation, generic privacy-pool routing otherwise. */
   const fetchHoldingsSellQuote = async (token: string, amt: bigint): Promise<bigint> => {
     const c = coinFor(token);
-    const slipBps = Math.round((Number(slippage) || 0) * 100);
+    const slipBps = parseSlippageBps(slippage, locale);
     const q = c && !c.graduated
       ? await quoteCurveShield({ token, isBuy: false, amountIn: amt, cfg })
       : await quoteShieldTrade({ token, isBuy: false, amountIn: amt, slippageBps: slipBps, cfg });
@@ -303,9 +306,9 @@ export const LaunchView: React.FC = () => {
       void (async () => {
         try {
           const q = await fetchTradeQuote(amt);
-          if (!dead) setQuoteOut(q.netOut);
+          if (!dead) { setQuoteOut(q.netOut); setQuoteImpact(q.impact); }
         } catch (e) {
-          if (!dead) setQuoteErr((e as Error).message);
+          if (!dead) setQuoteErr(plainErrorMessage(e, locale, 'quote'));
         }
       })();
     }, 700);
@@ -335,7 +338,7 @@ export const LaunchView: React.FC = () => {
           const out = await fetchHoldingsSellQuote(sellToken, amt);
           if (!dead) setSellQuote(out);
         } catch (e) {
-          if (!dead) setSellQuoteErr((e as Error).message);
+          if (!dead) setSellQuoteErr(plainErrorMessage(e, locale, 'quote'));
         }
       })();
     }, 700);
@@ -398,7 +401,7 @@ export const LaunchView: React.FC = () => {
       await refreshCoins();
       await refreshBalances();
     } catch (e) {
-      pushToast('error', zh ? '失败' : 'Failed', (e as Error).message);
+      pushToast('error', zh ? '失败' : 'Failed', plainErrorMessage(e, locale));
     } finally {
       setBusy('');
       setProgress('');
@@ -540,7 +543,7 @@ export const LaunchView: React.FC = () => {
     coin &&
     requireReady() &&
     run('trade', async () => {
-      const slipBps = Math.round((Number(slippage) || 0) * 100);
+      const slipBps = parseSlippageBps(slippage, locale);
       const amt = amountIn();
       if (amt <= 0n) throw new Error(zh ? '先填金额' : 'Enter an amount first');
       if (mode === 'public') {
@@ -632,7 +635,7 @@ export const LaunchView: React.FC = () => {
       if (amt <= 0n) throw new Error(zh ? '先选卖出数量' : 'Pick a sell amount first');
       if (amt > holding)
         throw new Error(zh ? '卖出数量超过无名持仓' : 'Sell amount exceeds your unnamed position');
-      const slipBps = Math.round((Number(slippage) || 0) * 100);
+      const slipBps = parseSlippageBps(slippage, locale);
       const c = coinFor(token);
       const quote = c && !c.graduated
         ? await quoteCurveShield({ token, isBuy: false, amountIn: amt, cfg })
@@ -696,7 +699,7 @@ export const LaunchView: React.FC = () => {
         onChange={(e) => onChange(Number(e.target.value))}
         className="w-full min-h-[48px] accent-[var(--accent,#c82e22)] cursor-pointer"
       />
-      <div className="flex justify-between font-mono text-[11px] text-muted -mt-1">
+      <div className="flex justify-between font-mono text-[12px] text-muted -mt-1">
         <span>{min}{suffix}</span><span>{max}{suffix}</span>
       </div>
     </div>
@@ -750,7 +753,7 @@ export const LaunchView: React.FC = () => {
         '毕业门槛创建时任选 4 BNB 或 8 BNB（默认 8 BNB，定死不可改），募集满所选档位毕业进 Pancake 池；超额购入同笔转外盘继续买。',
         '4 BNB 档：开盘市值约 1.3865 BNB、毕业市值 20 BNB（虚拟储备 1.535 BNB）；8 BNB 档：开盘市值约 2.773 BNB、毕业市值 40 BNB（虚拟储备 3.07 BNB）。美元市值按实时 BNB 价换算显示，两档等比例缩放。',
         '买税/卖税各 0–10% 创建时定死；分红/回购销毁/营销/加流动性四分配凑满 100%。',
-        '价格、储备、单笔金额与创建发送地址公开；谁购入、谁持有不公开。无名购入走隐私池，持仓与盈亏无名。',
+        '价格、储备、单笔金额与创建发送地址公开；谁购入、谁持有不公开。无名购入走隐私池，持仓无名。',
         '公开直买/直卖是例外：币进自己钱包，地址与成交公开，页面红字警告并需勾选确认。',
         '创建者费 0.3% 认准创建时绑定的地址，连接钱包在「我的持仓」领取，BNB 直付。领取会在链上暴露该地址与币的关联，不想暴露可以不领。',
       ]
@@ -759,7 +762,7 @@ export const LaunchView: React.FC = () => {
         'Graduation threshold chosen at creation — 4 BNB or 8 BNB (8 BNB by default, fixed once created); at the chosen tier it graduates into a Pancake pool, and overshoot continues on the outer pool in the same trade.',
         '4 BNB tier: opening market cap ≈1.3865 BNB, graduation market cap 20 BNB (virtual reserve 1.535 BNB). 8 BNB tier: opening ≈2.773 BNB, graduation 40 BNB (virtual reserve 3.07 BNB). USD market caps convert at the live BNB price; both tiers scale proportionally.',
         'Buy/sell tax 0-10% each, fixed at creation; dividends / buyback-burn / marketing / liquidity split sums to 100%.',
-        'Price, reserves, trade size and the creation sender are public; who bought or holds is not. Unnamed buys go through the privacy pool — positions and PnL stay unnamed.',
+        'Price, reserves, trade size and the creation sender are public; who bought or holds is not. Unnamed buys go through the privacy pool — positions stay unnamed.',
         'Public direct buy/sell is the exception: tokens land in your wallet and the trade is public. The page warns in red and asks for an explicit tick.',
         'The 0.3% creator fee accrues to the address bound at creation; connect that wallet under My Positions to claim in BNB. Claiming reveals the link between that address and the coin on-chain — simply do not claim if you prefer not to.',
       ];
@@ -1024,6 +1027,7 @@ export const LaunchView: React.FC = () => {
                   <input className={inputCls} inputMode="decimal" value={tradeAmt} onChange={(e) => setTradeAmt(e.target.value)} />
                   <label className={labelCls}>{zh ? '滑点 %' : 'Slippage %'}</label>
                   <input className={inputCls} inputMode="decimal" value={slippage} onChange={(e) => setSlippage(e.target.value)} />
+                  <p className="mt-2 text-[12px] leading-relaxed text-muted">{slippageHint(locale)}</p>
                   <div className="mt-3 flex flex-wrap gap-3">
                     <GhostBtn onClick={onQuote}>{busy === 'quote' ? '…' : zh ? '报价' : 'Quote'}</GhostBtn>
                     <PrimaryBtn onClick={onTrade}>
@@ -1032,7 +1036,7 @@ export const LaunchView: React.FC = () => {
                   </div>
                   {quoteOut !== null && (
                     <p className="mt-3 text-sm">
-                      {zh ? '预估到账' : 'Est. received'}:{' '}
+                      {zh ? '预估到账（税前）' : 'Est. received (pre-tax)'}:{' '}
                       <b>
                         {side === 'buy'
                           ? `${fmtGrouped(quoteOut)} ${coin.symbol}`
@@ -1045,8 +1049,23 @@ export const LaunchView: React.FC = () => {
                       )}
                       <span className="block text-muted">
                         {zh
-                          ? '总费率 1%，不叠加。超额购入同笔毕业转外盘。'
-                          : '1% total, never stacked. Overshoot graduates into the outer pool in the same trade.'}
+                          ? '税前预估：代币自设税可能使实际到账更低，按链上余额差结算。总费率 1%，不叠加。超额购入同笔毕业转外盘。'
+                          : 'Pre-tax estimate: token tax can make the credited amount lower (settled by on-chain balance difference). 1% total, never stacked. Overshoot graduates into the outer pool in the same trade.'}
+                      </span>
+                      <span className="block">
+                        {zh ? '价格影响（估算）' : 'Price impact (est.)'}:{' '}
+                        <b>{quoteImpact == null ? (zh ? '这条路由算不出' : 'unavailable for this route') : `${quoteImpact.toFixed(2)}%`}</b>
+                        {' '}· {zh ? '最低到账（按滑点）' : 'Minimum received (at slippage)'}:{' '}
+                        <b>
+                          {(() => {
+                            let bps = 500;
+                            try { bps = parseSlippageBps(slippage, locale); } catch { /* display */ }
+                            const minOut = (quoteOut * BigInt(10000 - bps)) / 10000n;
+                            return side === 'buy'
+                              ? `${fmtGrouped(minOut)} ${coin.symbol}`
+                              : `${fmt(minOut, 18, 6)} ${mode === 'unnamed' ? (zh ? '隐私 BNB' : 'Shielded BNB') : 'BNB'}`;
+                          })()}
+                        </b>
                       </span>
                     </p>
                   )}
@@ -1108,7 +1127,7 @@ export const LaunchView: React.FC = () => {
                 {(avatarPreview || ipfsToGateway(cImage)) ? (
                   <img src={avatarPreview || ipfsToGateway(cImage)} alt="" className="w-16 h-16 object-cover border border-line shrink-0" />
                 ) : (
-                  <span className="w-16 h-16 border border-line bg-recessed shrink-0 flex items-center justify-center font-mono text-[11px] text-muted">
+                  <span className="w-16 h-16 border border-line bg-recessed shrink-0 flex items-center justify-center font-mono text-[12px] text-muted">
                     {zh ? '无头像' : 'NONE'}
                   </span>
                 )}
